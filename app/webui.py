@@ -5098,12 +5098,16 @@ def api_schedule_update(id: str = Form(...), title: str = Form(default=""),
     d = json.loads(f.read_text())
     if title.strip():
         d["title"] = title.strip()
-    if goal.strip():
+    goal_changed = False
+    if goal.strip() and goal.strip() != d.get("goal"):
         d["goal"] = goal.strip()
+        goal_changed = True
     # model 이 폼에서 왔으면(빈 문자열 포함) 그대로 반영한다. None 이면 손대지 않는다.
     if model is not None:
         d["model"] = model.strip()
-    if not (d.get("summary") or "").strip():
+    # 할 일을 바꿨으면 요약도 그 말에 맞춰 다시 만든다.
+    # 안 그러면 카드에는 옛 지시문의 요약이 그대로 남는다.
+    if goal_changed or not (d.get("summary") or "").strip():
         d["summary"] = sched_summary(d.get("goal"))
     d.pop("once", None)
     d.pop("days", None)
