@@ -2351,24 +2351,43 @@ function parkProgress(text){
   busy=false; curJob=null; sendBtn.disabled=false;
 }
 
+/* 핸드오프 카드는 '무엇을 도와드릴지'에 맞춰 버튼을 바꾼다.
+   예전엔 로그인·목록 확인·폼 입력 어떤 상황이든 '내 정보로 채우기'와
+   이름·생년월일·휴대폰 칸이 떠서, 지금과 상관없는 화면이 보였다(2026-12-06 신고). */
+const HO_KINDS={
+  login:   {t:'로그인이 필요해요', d:'아래 화면에서 로그인을 마쳐 주세요. 끝나면 「다 했어요」를 누르면 이어서 합니다.'},
+  identify:{t:'본인인증이 필요해요', d:'아래 간편인증·인증서 화면을 직접 진행해 주세요. 자동으로 채우거나 인증을 요청할 수 있어요.'},
+  captcha: {t:'로봇 확인이 필요해요', d:'아래 화면의 캡차·보안문자를 직접 풀어 주세요. 끝나면 이어서 진행합니다.'},
+  payment: {t:'결제·확인 직전이에요', d:'금액과 내용을 확인하고 아래 화면에서 직접 마무리해 주세요. 맥클은 임의로 결제하지 않아요.'},
+  select:  {t:'목록에서 골라 주세요', d:'아래 화면에서 해당 항목을 골라 주세요. 끝나면 이어서 진행합니다.'},
+  form:    {t:'입력이 필요해요', d:'아래 화면의 칸을 직접 채워 주세요. 끝나면 이어서 진행합니다.'},
+  other:   {t:'사람이 필요해요', d:'아래 화면을 그대로 눌러 마쳐 주세요. 끝나면 「다 했어요」를 누르면 이어서 합니다.'}
+};
 function showHandoff(h){
   if(document.getElementById('ho-card')) return;
+  const kind=(h&&h.kind&&HO_KINDS[h.kind])?h.kind:'other';
+  const K=HO_KINDS[kind];
   setStat('wait','사람 필요');
   parkProgress('사람 차례를 기다리는 중');
   const w=el('div','row ai'); const box=el('div','ho'); box.id='ho-card';
+  // 종류별 버튼
+  let bar='';
+  if(kind==='identify'){
+    bar='<div class="ho-bar">'+
+      '<button class="btn primary" id="ho-fill">내 정보로 채우기</button>'+
+      '<button class="btn ghost" id="ho-request">인증 요청</button>'+
+      '<button class="btn ghost" id="ho-kakao">카카오톡</button>'+
+    '</div>';
+  }
   box.innerHTML=
-    '<div class="ho-t"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>사람이 필요해요</div>'+
+    '<div class="ho-t"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>'+K.t+'</div>'+
     '<div class="m">'+esc(h.reason||'')+'</div>'+
-    '<div class="m dim">아래 화면을 그대로 눌러서 로그인·인증을 마쳐 주세요. 끝나면 「다 했어요」를 누르면 이어서 합니다.</div>'+
+    '<div class="m dim">'+K.d+'</div>'+
     '<div class="ho-live" id="ho-live">'+
       '<img id="ho-img" src="/shot.png?t='+Date.now()+'" alt="맥클 화면">'+
       '<div class="ho-cur" id="ho-cur"></div>'+
     '</div>'+
-    '<div class="ho-bar">'+
-      '<button class="btn primary" id="ho-fill">내 정보로 채우기</button>'+
-      '<button class="btn ghost" id="ho-request">인증 요청</button>'+
-      '<button class="btn ghost" id="ho-kakao">카카오톡</button>'+
-    '</div>'+
+    bar+
     '<div class="ho-bar">'+
       '<input id="ho-url" placeholder="주소로 바로 가기 (예: work24.go.kr)" autocomplete="off">'+
       '<button class="btn ghost" id="ho-go">이동</button>'+
@@ -2468,7 +2487,7 @@ function startLive(box){
   });
   // 본인인증 자동 입력: 이름·생년월일·휴대폰·전체동의
   const fillBtn=document.getElementById('ho-fill');
-  fillBtn.onclick=async ()=>{
+  if(fillBtn) fillBtn.onclick=async ()=>{
     fillBtn.disabled=true; const old=fillBtn.textContent; fillBtn.textContent='채우는 중…';
     try{
       const r=await fetch('/api/autofill',{method:'POST'});
@@ -2502,8 +2521,9 @@ function startLive(box){
     }catch(e){ btn.textContent='안 됨'; }
     setTimeout(()=>{btn.disabled=false;btn.textContent=old;refresh();},2500);
   };
-  document.getElementById('ho-request').onclick=(e)=>verify('', e.currentTarget);
-  document.getElementById('ho-kakao').onclick=(e)=>verify('카카오톡', e.currentTarget);
+  const reqB=document.getElementById('ho-request'), kakB=document.getElementById('ho-kakao');
+  if(reqB) reqB.onclick=(e)=>verify('', e.currentTarget);
+  if(kakB) kakB.onclick=(e)=>verify('카카오톡', e.currentTarget);
 }
 
 /* ---------- 보내기 ---------- */
@@ -3422,6 +3442,13 @@ function schedFormHtml(){
   return '<div class="card" id="sched-form-box">'+
     '<div class="field"><label>이름</label><input id="s-title" value="'+esc(f.title||'')+'" placeholder="예: 아침 날씨"></div>'+
     '<div class="field"><label>할 일</label><textarea id="s-goal" rows="4" style="min-height:92px;line-height:1.6;resize:vertical" placeholder="네이버에서 서울 오늘 날씨 알려줘">'+esc(f.goal||'')+'</textarea></div>'+
+    '<div class="field"><label>모델</label>'+
+      '<select id="s-model">'+
+        '<option value=""'+(f.model?'':' selected')+'>기본 (지금 설정된 메인 모델)</option>'+
+        '<option value="gemini-3.8-flash"'+(f.model==='gemini-3.8-flash'?' selected':'')+'>Gemini 3.8 Flash (빠르고 똑똑)</option>'+
+        '<option value="gemini-3.5-flash-lite"'+(f.model==='gemini-3.5-flash-lite'?' selected':'')+'>Gemini 3.5 Flash Lite (가볍고 저렴)</option>'+
+        '<option value="gemma4:26b-a4b-it-qat"'+(f.model==='gemma4:26b-a4b-it-qat'?' selected':'')+'>로컬 gemma4 26B (오프라인·무료·느림)</option>'+
+      '</select></div>'+
     '<div class="field"><label>시각</label><input id="s-at" type="time" value="'+esc(f.at||'08:00')+'"></div>'+
     '<div class="field"><label>반복 간격 (분) — 비우면 위 시각에 하루 한 번</label>'+
       '<input id="s-every" type="number" min="5" step="5" value="'+esc(f.every||'')+'" placeholder="예: 30"></div>'+
@@ -3452,7 +3479,8 @@ function loadSched(){
         '<span class="tag '+(j.enabled===false?'off':'on')+'">'+(j.enabled===false?'꺼짐':'켜짐')+'</span></div>'+
         '<div class="card-m">'+when+
           (nextRun(j)?'<br>다음 실행 '+esc(nextRun(j)):'')+
-          (j.last_run?'<br>마지막 실행 '+esc(fmtWhen(j.last_run)):'')+'</div>'+
+          (j.last_run?'<br>마지막 실행 '+esc(fmtWhen(j.last_run)):'')+
+          (j.model?'<br>모델 '+esc(shortModel(j.model)):'')+'</div>'+
         '<div class="kv block"><span class="k">할 일</span><span class="v">'+
           esc(j.summary || j.goal)+'</span></div>'+
         (j.summary && j.goal && j.summary!==j.goal ?
@@ -3557,8 +3585,9 @@ function saveSched(){
   const from=(document.getElementById('s-from')||{}).value||'';
   const until=(document.getElementById('s-until')||{}).value||'';
   if(!g){toast('할 일을 적어 주세요');return;}
+  const model=(document.getElementById('s-model')||{}).value||'';
   const body=new URLSearchParams({title:t,goal:g,at,once,days:schedDays.join(','),
-    every:every.trim(),from:from.trim(),until:until.trim()});
+    every:every.trim(),from:from.trim(),until:until.trim(),model});
   const isEdit = schedForm && schedForm.id;
   if(isEdit) body.set('id', schedForm.id);
   fetch(isEdit?'/api/schedules/update':'/api/schedules',

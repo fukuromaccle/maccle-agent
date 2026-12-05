@@ -281,7 +281,12 @@ TOOLS = [{
                         "그런 화면이 나오면 finish 대신 이 도구를 부른다.",
          "parameters": {"type": "OBJECT", "properties": {
              "reason": {"type": "STRING",
-                        "description": "사용자에게 보일 한 줄. 무엇을 해 달라는지 구체적으로. 예: '고용24 간편인증으로 로그인해 주세요'"}},
+                        "description": "사용자에게 보일 한 줄. 무엇을 해 달라는지 구체적으로. 예: '고용24 간편인증으로 로그인해 주세요'"},
+             "kind": {"type": "STRING",
+                      "description": "무엇을 도와드려야 하는지 고르세요. 화면에 맞는 카드가 뜹니다. "
+                                     "login(로그인·아이디/비밀번호) · identify(본인인증·간편인증·인증서·SMS) · "
+                                     "captcha(캡차·로봇확인) · payment(결제·신청 확정) · select(목록·선택 상자에서 사람이 골라야 함) · "
+                                     "form(입력 폼을 사람이 채워야 함) · other(그 밖)"}},
              "required": ["reason"]}},
         {"name": "login_with_saved", "description": "키체인에 저장된 아이디·비밀번호로 지금 화면의 로그인 폼을 채우고 제출한다. 비밀번호는 네가 보지 않는다.",
          "parameters": {"type": "OBJECT", "properties": {
@@ -1196,7 +1201,26 @@ def write_cred_request(service, reason, url):
                    ensure_ascii=False))
 
 
-def do_handoff(page, reason, emit, wait=False):
+_HKIND_WORDS = [
+    ("identify", ("인증", "간편인증", "공동인증서", "금융인증서", "본인확인", "SMS", "인증번호", "PASS", "카카오")),
+    ("captcha", ("캡차", "captcha", "로봇", "보안문자", "자동입력 방지")),
+    ("payment", ("결제", "결재", "구매", "주문 확정", "신청 확정", "신청을 마무리", "납부")),
+    ("login", ("로그인", "비밀번호", "아이디")),
+    ("select", ("선택해", "골라", "고르", "목록에서")),
+    ("form", ("입력해", "채워", "적어")),
+]
+
+
+def _guess_handoff_kind(reason, url=""):
+    """모델이 kind 를 안 줬을 때, 사유 글자로 무엇을 도와드릴지 추정한다."""
+    t = (reason or "")
+    for kind, words in _HKIND_WORDS:
+        if any(w in t for w in words):
+            return kind
+    return "other"
+
+
+def do_handoff(page, reason, emit, wait=False, kind="other"):
     done_flag = HANDOFF / "done"
     if done_flag.exists():
         done_flag.unlink()
@@ -1206,8 +1230,9 @@ def do_handoff(page, reason, emit, wait=False):
     except Exception:
         pass
     (HANDOFF / f"req-{int(time.time())}.json").write_text(json.dumps(
-        {"reason": reason, "url": page.url, "shot": str(shot)}, ensure_ascii=False))
-    emit("handoff", reason=reason, url=page.url)
+        {"reason": reason, "url": page.url, "shot": str(shot),
+         "kind": (kind or "other")}, ensure_ascii=False))
+    emit("handoff", reason=reason, url=page.url, kind=(kind or "other"))
     print(f"=== 사람 필요: {reason} ===", flush=True)
     if not wait:
         return
@@ -2025,7 +2050,10 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
 
             if name == "ask_human":
                 reason = args.get("reason", "사람이 필요합니다")
-                do_handoff(page, reason, emit, wait=False)
+                hkind = (args.get("kind") or "").strip().lower()
+                if hkind not in ("login", "identify", "captcha", "payment", "select", "form", "other"):
+                    hkind = _guess_handoff_kind(reason, page.url)
+                do_handoff(page, reason, emit, wait=False, kind=hkind)
                 if job_id:
                     save_state(job_id, goal, model, step, contents, history,
                                page.url, pending=name)
