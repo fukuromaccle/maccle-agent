@@ -11,6 +11,7 @@
     mail.py read [서비스] <uid>
 """
 import email
+import html as _html
 import imaplib
 import json
 import os
@@ -138,8 +139,13 @@ def _body_text(msg, limit=3000):
                 try:
                     html = part.get_payload(decode=True).decode(
                         part.get_content_charset() or "utf-8", "replace")
-                    text = re.sub(r"<[^>]+>", " ", html)
-                    text = re.sub(r"\s+", " ", text)
+                    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html,
+                                  flags=re.S | re.I)
+                    text = re.sub(r"<br\s*/?>|</p>|</div>", "\n", text, flags=re.I)
+                    text = re.sub(r"<[^>]+>", " ", text)
+                    text = _html.unescape(text)
+                    text = re.sub(r"[ \t]+", " ", text)
+                    text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
                 except Exception:
                     pass
     else:
@@ -147,38 +153,79 @@ def _body_text(msg, limit=3000):
             text = msg.get_payload(decode=True).decode(
                 msg.get_content_charset() or "utf-8", "replace")
             if msg.get_content_type() == "text/html":
+                text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text,
+                              flags=re.S | re.I)
+                text = re.sub(r"<br\s*/?>|</p>|</div>", "\n", text, flags=re.I)
                 text = re.sub(r"<[^>]+>", " ", text)
-                text = re.sub(r"\s+", " ", text)
+                text = _html.unescape(text)
+                text = re.sub(r"[ \t]+", " ", text)
+                text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
         except Exception:
             text = str(msg.get_payload())
     return text.strip()[:limit]
 
 
-def inbox(service, count=10, mailbox="INBOX"):
+def _sel(M, mailbox):
+    """메일함 선택. Gmail 은 이름에 대괄호·공백이 있어 따옴표가 필요하다."""
+    try:
+        typ, _ = M.select('"%s"' % mailbox if " " in mailbox or "[" in mailbox else mailbox,
+                          readonly=True)
+        if typ != "OK":
+            typ, _ = M.select(mailbox, readonly=True)
+        return typ == "OK"
+    except Exception:
+        return False
+
+
+def _gmail_box(name):
+    return {"inbox": "INBOX", "spam": "[Gmail]/Spam", "trash": "[Gmail]/Trash",
+            "all": "[Gmail]/All Mail", "sent": "[Gmail]/Sent Mail"}.get(name)
+
+
+def _rows(M, uids, count, with_preview=False):
+    uids = uids[-int(count):][::-1]
+    out = []
+    for uid in uids:
+        typ, d = M.fetch(uid, "(RFC822)")
+        if not d or not d[0]:
+            continue
+        msg = email.message_from_bytes(d[0][1])
+        try:
+            when = parsedate_to_datetime(msg.get("Date")).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            when = _decode(msg.get("Date"))[:20]
+        row = {
+            "uid": uid.decode() if isinstance(uid, bytes) else str(uid),
+            "from": _decode(msg.get("From")),
+            "subject": _decode(msg.get("Subject")),
+            "date": when,
+            "unread": ("\\Seen" not in (msg.get("Flags") or "")),
+        }
+        if with_preview:
+            row["preview"] = _body_text(msg, 150)
+        out.append(row)
+    return out
+
+
+def inbox(service, count=10, mailbox="INBOX", unread_only=False):
     M, cfg = _connect(service)
     try:
-        M.select(mailbox, readonly=True)
-        typ, data = M.search(None, "ALL")
+        if not _sel(M, mailbox):
+            raise RuntimeError("메일함을 열지 못했습니다: %s" % mailbox)
+        crit = "(UNSEEN)" if unread_only else "ALL"
+        typ, data = M.search(None, crit)
         uids = data[0].split() if data and data[0] else []
-        uids = uids[-int(count):][::-1]
-        out = []
-        for uid in uids:
-            typ, d = M.fetch(uid, "(RFC822)")
-            if not d or not d[0]:
-                continue
-            msg = email.message_from_bytes(d[0][1])
+        rows = _rows(M, uids, count)
+        # UNSEEN 플래그는 FETCH 로 따로 받아야 정확하다
+        for r in rows:
             try:
-                when = parsedate_to_datetime(msg.get("Date")).strftime("%Y-%m-%d %H:%M")
+                t, fd = M.fetch(str(r["uid"]).encode(), "(FLAGS)")
+                flags = b" ".join(x[0] if isinstance(x, tuple) else x
+                                  for x in fd if x) if fd else b""
+                r["unread"] = b"\\Seen" not in flags
             except Exception:
-                when = _decode(msg.get("Date"))[:20]
-            out.append({
-                "uid": uid.decode() if isinstance(uid, bytes) else str(uid),
-                "from": _decode(msg.get("From")),
-                "subject": _decode(msg.get("Subject")),
-                "date": when,
-                "unread": False,
-            })
-        return out
+                pass
+        return rows
     finally:
         try:
             M.logout()
@@ -186,31 +233,152 @@ def inbox(service, count=10, mailbox="INBOX"):
             pass
 
 
-def search(service, query, count=10):
+def unread_count(service):
     M, cfg = _connect(service)
     try:
-        M.select("INBOX", readonly=True)
-        # 제목·보낸사람·본문 어디든. IMAP 은 한글 검색이 약하므로 제목/발신자 위주.
-        typ, data = M.search(None, 'OR', 'SUBJECT', '"%s"' % query,
-                             'FROM', '"%s"' % query)
-        uids = data[0].split() if data and data[0] else []
-        uids = uids[-int(count):][::-1]
-        out = []
-        for uid in uids:
-            typ, d = M.fetch(uid, "(RFC822)")
-            if not d or not d[0]:
-                continue
-            msg = email.message_from_bytes(d[0][1])
+        if not _sel(M, "INBOX"):
+            return 0
+        typ, data = M.search(None, "(UNSEEN)")
+        return len(data[0].split()) if data and data[0] else 0
+    finally:
+        try:
+            M.logout()
+        except Exception:
+            pass
+
+
+def _parse_query(q):
+    """Gmail 식 질의를 IMAP 검색 조건으로 옮긴다.
+
+    예전에는 'in:inbox' 같은 문자열을 그대로 SUBJECT/FROM 에 넣어
+    늘 0건이 나왔다(2026-12-06 실제 사고). 여기서 뜻을 해석한다.
+    """
+    q = (q or "").strip()
+    box = "INBOX"
+    flags = []
+    since = before = None
+    fields = []      # [(FROM|TO|SUBJECT, 값)]
+    free = []
+
+    prefixes = ("in:", "is:", "from:", "to:", "subject:", "category:", "has:",
+                "label:", "after:", "before:", "newer_than:", "filename:", "cc:")
+    for tok in q.split():
+        t = tok.lower()
+        if t in ("all", "*", "in:all", "in:anywhere"):
+            box = "[Gmail]/All Mail"
+        elif t == "in:inbox":
+            box = "INBOX"
+        elif t in ("in:spam", "in:junk"):
+            box = "[Gmail]/Spam"
+        elif t in ("in:trash", "in:deleted"):
+            box = "[Gmail]/Trash"
+        elif t == "in:sent":
+            box = "[Gmail]/Sent Mail"
+        elif t == "is:unread":
+            flags.append("UNSEEN")
+        elif t == "is:read":
+            flags.append("SEEN")
+        elif t == "is:starred":
+            flags.append("FLAGGED")
+        elif t.startswith("after:"):
+            since = tok.split(":", 1)[1].replace("/", "-").replace(".", "-")
+        elif t.startswith("before:"):
+            before = tok.split(":", 1)[1].replace("/", "-").replace(".", "-")
+        elif t.startswith("from:"):
+            fields.append(("FROM", tok.split(":", 1)[1]))
+        elif t.startswith("to:"):
+            fields.append(("TO", tok.split(":", 1)[1]))
+        elif t.startswith("subject:"):
+            fields.append(("SUBJECT", tok.split(":", 1)[1]))
+        elif t.startswith(prefixes):
+            pass          # category/has/label 등 IMAP 에 없는 것은 무시
+        else:
+            free.append(tok)
+    return box, flags, since, before, fields, free
+
+
+def _need_utf8(parts):
+    for p in parts:
+        if isinstance(p, str):
             try:
-                when = parsedate_to_datetime(msg.get("Date")).strftime("%Y-%m-%d %H:%M")
+                p.encode("ascii")
+            except UnicodeEncodeError:
+                return True
+    return False
+
+
+def _imap_search(M, crit):
+    """한글이 섞이면 UTF-8 charset 으로 보내야 한다.
+
+    imaplib 은 인자 str 을 _encoding 으로 인코딩하는데, 서버·버전에 따라
+    ascii 로 처리돼 UnicodeEncodeError 가 난다(2026-12-06 실측).
+    아예 bytes 로 넘겨 그 경로를 없앤다.
+    """
+    raw = [c.encode("utf-8") if isinstance(c, str) else c for c in crit]
+    if _need_utf8(crit):
+        return M.search("UTF-8", *raw)
+    return M.search(None, *raw)
+
+
+def _uids(M, crit):
+    try:
+        typ, data = _imap_search(M, crit)
+        if typ != "OK" or not data or not data[0]:
+            return []
+        return data[0].split()
+    except Exception:
+        return []
+
+
+def search(service, query, count=10):
+    """검색. 서버마다 지원하는 조건이 달라(네이버는 TEXT 검색이 0건)
+    조건을 하나씩 따로 돌려 UID 를 합친다. OR 로 묶으면 한 조건이
+    미지원일 때 전체가 0건이 된다(2026-12-06 실측).
+    """
+    box, flags, since, before, fields, free = _parse_query(query)
+    M, cfg = _connect(service)
+    try:
+        if not _sel(M, box):
+            if not _sel(M, "INBOX"):
+                raise RuntimeError("메일함을 열지 못했습니다.")
+        base = ["(%s)" % f for f in flags]
+        if since:
+            base += ["SINCE", since]
+        if before:
+            base += ["BEFORE", before]
+
+        found = []
+        # 명시 필드(from:·subject:·to:)
+        for fld, val in fields:
+            found += _uids(M, base + [fld, '"%s"' % val])
+        # 자유 검색어 — 필드마다 따로
+        if free:
+            term = " ".join(free)[:80]
+            for fld in ("SUBJECT", "FROM", "TEXT"):
+                got = _uids(M, base + [fld, '"%s"' % term])
+                found += got
+                if fld == "SUBJECT" and got:
+                    pass
+        if not found and not fields and not free:
+            found = _uids(M, base or ["ALL"])
+
+        # 중복 제거, 최근 것부터
+        seen, ordered = set(), []
+        for u in found:
+            if u in seen:
+                continue
+            seen.add(u)
+            ordered.append(u)
+        rows = _rows(M, ordered, count, with_preview=True)
+        for r in rows:
+            try:
+                t, fd = M.fetch(str(r["uid"]).encode(), "(FLAGS)")
+                fl = b" ".join(x[0] if isinstance(x, tuple) else x
+                               for x in fd if x) if fd else b""
+                r["unread"] = b"\\Seen" not in fl
             except Exception:
-                when = _decode(msg.get("Date"))[:20]
-            out.append({"uid": uid.decode() if isinstance(uid, bytes) else str(uid),
-                        "from": _decode(msg.get("From")),
-                        "subject": _decode(msg.get("Subject")),
-                        "date": when,
-                        "preview": _body_text(msg, 150)})
-        return out
+                pass
+        return rows
     finally:
         try:
             M.logout()

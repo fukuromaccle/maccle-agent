@@ -121,7 +121,7 @@ header{
      좁은 말풍선은 긴 글에서 줄바꿈이 잦아 읽기 피로가 크다. */
   max-width:min(92%,640px);padding:13px 17px;border-radius:18px;
   font-size:16.5px;line-height:1.72;letter-spacing:-.012em;
-  white-space:pre-wrap;word-break:break-word;
+  white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;
   box-shadow:var(--shadow-sm);
 }
 .me .bub{background:var(--accent);color:var(--accent-ink);border-bottom-right-radius:6px}
@@ -430,6 +430,16 @@ textarea::placeholder{color:var(--ink-3)}
   background:var(--ink);
 }
 
+/* 예약 카드: 긴 지시문은 접어 두고 요약만 보인다 */
+.sched-more{margin:6px 0 2px}
+.sched-more>summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--ink-3);
+  list-style:none;padding:6px 0}
+.sched-more>summary::-webkit-details-marker{display:none}
+.sched-more>summary:before{content:'▸ ';}
+.sched-more[open]>summary:before{content:'▾ ';}
+.sched-full{margin-top:6px;padding:10px 12px;background:var(--surface-2);border-radius:10px;
+  font-size:12.5px;line-height:1.6;color:var(--ink-2);white-space:pre-wrap;
+  word-break:break-word;max-height:260px;overflow-y:auto}
 /* ---------- pages ---------- */
 .page{flex:1 1 auto;overflow-y:auto;padding:20px 16px 28px;display:none;min-height:0}
 .page.on{display:block}
@@ -581,14 +591,18 @@ textarea::placeholder{color:var(--ink-3)}
 /* 지금 쓰는 모델 — 상태 배지 안에 작게 붙는다 */
 .hmodel{
   font-size:10.5px;font-weight:600;color:var(--ink-3);
-  flex:0 1 auto;min-width:0;max-width:78px;
+  flex:0 1 auto;min-width:0;max-width:132px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   letter-spacing:-.01em;padding-left:7px;margin-left:1px;
   border-left:1px solid var(--line);
 }
 .hmodel.local{color:var(--ok)}
 @media (max-width:430px){
-  .hmodel{max-width:56px;font-size:10px;padding-left:6px}
+  .hmodel{max-width:112px;font-size:10px;padding-left:6px}
+  /* 상태 점 색만으로 상태를 알 수 있으니, 모델 이름이 있으면 글자는 접는다.
+     좁은 화면에서 'gem…' 처럼 잘리던 문제(2026-12-06). */
+  .hstat.has-model #hstat-t{display:none}
+  .hstat.has-model{padding:5px 9px}
 }
 /* 답한 모델 이름 — 작고 흐리게, 본문 읽기를 방해하지 않게 */
 .bubmodel{
@@ -1538,16 +1552,24 @@ function toast(msg){
 let CURMODEL='';
 function shortModel(n){
   if(!n) return '';
-  return n.replace(/^gemini-/,'').replace(/-preview$/,'');
+  return n.replace(/^gemini-/,'')
+          .replace(/-preview$/,'')
+          .replace(/:.*$/,'')
+          .replace(/-a\d+b(-it)?(-qat)?$/i,'')
+          .replace(/-flash-lite$/i,'-lite');
 }
 function setModelChip(name,isLocal){
   const el2=document.getElementById('hmodel');
   if(!el2) return;
   CURMODEL=name||'';
-  if(!name){ el2.textContent=''; el2.style.display='none'; return; }
+  if(!name){ el2.textContent=''; el2.style.display='none';
+    const _h0=document.getElementById('hstat'); if(_h0) _h0.classList.remove('has-model');
+    return; }
   el2.style.display='';
   el2.textContent=(isLocal?'⌂ ':'')+shortModel(name);
   el2.classList.toggle('local', !!isLocal);
+  const _hs=document.getElementById('hstat');
+  if(_hs) _hs.classList.toggle('has-model', !!name);
   el2.title=(isLocal?'로컬 LLM · ':'API · ')+name;
 }
 function loadModelChip(){
@@ -2008,7 +2030,11 @@ function loadHistory(){
     if(!same) renderHistory(h.items);
     if(h.pausedJob) parkProgress();
     if(h.handoff) showHandoff(h.handoff);
-    if(h.needCred) showCred(h.needCred.service, h.needCred.reason, h.needCred.url);
+    if(h.needCred && !credRecentlyDone(h.needCred.service))
+      showCred(h.needCred.service, h.needCred.reason, h.needCred.url);
+    /* 대기 작업도 없고 저장을 마친 서비스면, 남아 있는 '입력 필요' 표시를 내린다 */
+    if(!h.needCred && !h.handoff && !h.pausedJob && hstat.textContent==='입력 필요')
+      setStat(curJob?'작업 중':'',''+(curJob?'작업 중':'준비됨'));
     updateBadge(h.unread, h.unreadTitles);
     if(h.active) attachJob(h.active, h.progress||[]);
     if(!h.keyOk && !document.getElementById('key-card')) showKeyCard();
@@ -2146,6 +2172,7 @@ function attachJob(job, existing){
     } else if(e.kind==='log'){
       list.appendChild(el('div','st',esc(e.text))); scrollDown();
     } else if(e.kind==='need_cred'){
+      if(credRecentlyDone(e.service)) return;
       setSum(); setStat('wait','입력 필요');
       showCred(e.service, e.reason, e.url);
       setTimeout(refreshShot,800);
@@ -2229,8 +2256,14 @@ const SERVICE_NAME={coupang:'쿠팡',naver:'네이버',youtube:'유튜브',daum:
 const MAIL_SVC=new Set(['naver','gmail','daum','kakao','nate']);
 const API_SVC=new Set(['naverapi']);
 function svcName(s){ return SERVICE_NAME[(s||'').toLowerCase()] || s || '이 사이트'; }
+const CRED_DONE={};   /* 방금 저장을 마친 서비스 — 폴링이 카드를 되살리지 못하게 */
+function credRecentlyDone(service){
+  const t=CRED_DONE[(service||'').toLowerCase()];
+  return t && (Date.now()-t < 5*60*1000);   /* 5분 동안은 다시 띄우지 않는다 */
+}
 function showCred(service, reason, url){
   if(document.getElementById('cred-card')) return;
+  if(credRecentlyDone(service)) return;
   const isMail=MAIL_SVC.has((service||'').toLowerCase());
   const isApi=API_SVC.has((service||'').toLowerCase());
   setStat('wait','입력 필요');
@@ -2254,14 +2287,20 @@ function showCred(service, reason, url){
       .then(r=>r.json()).then(j=>{
         p.value='';
         if(j.ok){
+          /* 저장이 끝났으면 이 카드는 즉시 사라져야 한다. 폴링(loadHistory)이
+             서버에서 같은 needCred 를 다시 받아 카드를 되살리는 일이 있었다
+             (2026-12-06 신고: 연결 폼이 살아나고 우상단이 '입력 필요'로 남음).
+             처리한 서비스를 기억해 그 사이 폴링이 와도 다시 띄우지 않는다. */
+          CRED_DONE[service]=Date.now();
           clearCards();
-          bubble('sys', svcName(service)+' 정보를 키체인에 저장했어요.'+(j.next_cred?' 이어서 '+svcName(j.next_cred.service)+' 도 연결할게요.':' 이어서 진행합니다.'));
-          if(j.next_cred){ setTimeout(()=>showCred(j.next_cred.service, j.next_cred.reason, ''), 400); }
+          if(!curJob) setStat('','준비됨');
+          const sname=svcName(service);
+          bubble('sys', sname+' 정보를 키체인에 저장했어요.'+(j.suggest?' 필요하면 '+svcName(j.suggest)+' 도 연결해 드릴게요.':' 이어서 진행합니다.'));
           const rid=(j.resumed&&j.resumed.length)?j.resumed[0]:null;
           setTimeout(()=>{ if(rid) attachJob(rid); else loadHistory(); }, 600);
         }
         else{box.querySelector('.ho-t').textContent='저장 실패';btn.disabled=false;btn.textContent='다시 시도';}
-      });
+      }).catch(()=>{btn.disabled=false;btn.textContent='다시 시도';});
   };
   const skip=el('button','btn ghost','나중에');
   skip.style.marginTop='8px';
@@ -3389,7 +3428,11 @@ function loadSched(){
         '<div class="card-m">'+when+
           (nextRun(j)?'<br>다음 실행 '+esc(nextRun(j)):'')+
           (j.last_run?'<br>마지막 실행 '+esc(fmtWhen(j.last_run)):'')+'</div>'+
-        '<div class="kv block"><span class="k">할 일</span><span class="v">'+esc(j.goal)+'</span></div>'+
+        '<div class="kv block"><span class="k">할 일</span><span class="v">'+
+          esc(j.summary || j.goal)+'</span></div>'+
+        (j.summary && j.goal && j.summary!==j.goal ?
+          '<details class="sched-more"><summary>지시문 전체 보기</summary>'+
+          '<div class="sched-full">'+esc(j.goal)+'</div></details>' : '')+
         '<div class="btn-row">'+
           '<button class="btn ghost" onclick="runSched(\''+esc(j.id)+'\')">지금 실행</button>'+
           '<button class="btn ghost" onclick="editSched(\''+esc(j.id)+'\')">고치기</button>'+
@@ -3911,7 +3954,11 @@ function loadServices(){
   const cnt=document.getElementById('svc-count');
   const fix=document.getElementById('svc-fix');
   if(!grid) return;
-  fetch('/api/services').then(r=>r.json()).then(d=>{
+  if(cnt) cnt.textContent='확인 중…';
+  let _done=false;
+  const _to=setTimeout(()=>{ if(!_done&&cnt) cnt.textContent='불러오는 중… (다시 확인을 눌러 주세요)'; },6000);
+  fetch('/api/services',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+    _done=true; clearTimeout(_to);
     const list=d.services||[];
     cnt.textContent=(d.ok_count||0)+' / '+(d.total||0)+' 연결됨';
     grid.innerHTML=list.map(s=>{
@@ -3935,7 +3982,8 @@ function loadServices(){
       '<div class="svc-fix"><b>'+esc(s.name)+'</b> — '+esc(s.reason||'연결되지 않았어요')+
       (s.fix?'<br>'+esc(s.fix):'')+'</div>').join(''):'';
   }).catch(()=>{
-    if(cnt) cnt.textContent='확인하지 못했어요';
+    _done=true; clearTimeout(_to);
+    if(cnt) cnt.textContent='확인하지 못했어요 · 다시 확인';
   });
 }
 /* 미리보기는 펼쳐 놓은 동안에만 3초마다 새로 받는다.
