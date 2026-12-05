@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""'오늘 맡겨 볼 일' — 사용자를 위해 준비해 두는 제안 목록.
+
+왜: 사용자는 "무엇을 시킬 수 있는지"를 모르면 비서를 안 쓴다. 맥미니가 무엇을
+할 수 있는지(연결된 로그인·예약·목표·기억)를 보고, 오늘 실제로 도움이 될 만한
+일 몇 개를 카드로 만들어 둔다. 누르면 그대로 작업이 들어간다.
+
+저장: ~/agent/state/ideas.json
+  {"generated_at": ..., "ideas": [{"id","title","body","request","category"}]}
+
+규칙:
+- 실제로 할 수 있는 것만 적는다(로그인이 없어 못 하는 일은 '로그인하면 할 수 있다'로).
+- 이미 걸어 둔 예약·감시는 제안하지 않는다.
+- 사용자가 지운 제안은 다시 만들지 않는다(dismissed 목록).
+"""
+import json
+import re
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+import os as _os
+import paths as _paths
+import config as _cfg
+AGENT = _paths.HOME
+IDEAS = AGENT / "state" / "ideas.json"
+SECRETS = AGENT / "secrets"
+SCHED = AGENT / "schedules"
+MEM = AGENT / "memory" / "MEMORY.md"
+GOALS = AGENT / "goals"
+LOGINS = AGENT / "state" / "logins.json"
+
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+MODEL = None  # config.model_lite / model_local 로 실행 시점 결정
+
+CATEGORIES = ["추천", "혜택", "생활 정리", "찾기·조사", "예약·여행", "일정·알림", "문서·업무"]
+
+MAX_IDEAS = 16
+STALE_SEC = 6 * 3600
+
+
+def _key():
+    try:
+        return (SECRETS / "gemini.key").read_text().strip()
+    except Exception:
+        return ""
+
+
+def load() -> dict:
+    try:
+        return json.loads(IDEAS.read_text())
+    except Exception:
+        return {"generated_at": 0, "ideas": [], "dismissed": []}
+
+
+def save(d: dict):
+    IDEAS.parent.mkdir(parents=True, exist_ok=True)
+    IDEAS.write_text(json.dumps(d, ensure_ascii=False, indent=2))
+
+
+def _read(path: Path, limit=3000) -> str:
+    try:
+        return path.read_text()[:limit]
+    except Exception:
+        return ""
+
+
+def context_text() -> str:
+    """무엇을 할 수 있는지 판단할 재료. 개인정보 최소한만."""
+    parts = []
+    mem = _read(MEM, 2500)
+    if mem:
+        parts.append("[사용자에 대해 기억하는 것]\n" + mem)
+    try:
+        logins = json.loads(LOGINS.read_text())
+    except Exception:
+        logins = {}
+    parts.append("[저장된 로그인(이 사이트는 자동 로그인 가능)]\n" +
+                 (", ".join(logins.keys()) if logins else "(없음)"))
+    try:
+        sched = []
+        for f in sorted(SCHED.glob("*.json")):
+            j = json.loads(f.read_text())
+            if j.get("enabled") is False:
+                continue
+            when = j.get("once") or ("매일 " + str(j.get("at", "")))
+            sched.append(f"- {when} {j.get('title') or j.get('goal', '')[:30]}")
+        parts.append("[이미 걸어 둔 예약 — 이것은 제안하지 마라]\n" +
+                     ("\n".join(sched) if sched else "(없음)"))
+    except Exception:
+        parts.append("[이미 걸어 둔 예약]\n(확인 실패)")
+    try:
+        p = json.loads((AGENT / "proactive.json").read_text())
+        w = [f"- {r.get('title')} ({r.get('url')})" for r in p.get("rules", [])
+             if r.get("type") == "watch" and r.get("enabled", True)]
+        parts.append("[지켜보는 중인 페이지 — 이것도 제안하지 마라]\n" +
+                     ("\n".join(w) if w else "(없음)"))
+    except Exception:
+        pass
+    try:
+        gs = []
+        for f in sorted(GOALS.glob("*.md"))[:8]:
+            t = _read(f, 300)
+            if t:
+                gs.append("- " + t.splitlines()[0][:80])
+        if gs:
+            parts.append("[목표]\n" + "\n".join(gs))
+    except Exception:
+        pass
+    now = time.localtime()
+    wd = ["월", "화", "수", "목", "금", "토", "일"][now.tm_wday]
+    parts.append(f"[지금] {time.strftime('%Y-%m-%d %H:%M', now)} {wd}요일")
+    return "\n\n".join(parts)
+
+
+PROMPT = """너는 사용자의 맥에서 일하는 비서다. 사용자가 '이런 것도 맡길 수 있구나' 하고
+눌러 볼 만한 일을 {n}개 만들어라. 지금은 {when} 이다.
+
+[재료]
+{ctx}
+
+[만드는 규칙]
+- **지금 실제로 할 수 있는 일**만. 저장된 로그인이 없어 못 하는 사이트는 "로그인만 넣으면
+  매일 확인해 드릴 수 있어요"처럼 조건을 밝혀 쓴다. 할 수 없는 걸 할 수 있다고 쓰지 마라.
+- 이미 걸어 둔 예약·감시는 빼라. 같은 일을 또 제안하지 마라.
+- 오늘·이번 주에 실제로 쓸모 있는 것 우선. 두루뭉술한 기능 소개 금지.
+- 서로 다른 갈래로 섞어라: 혜택(카드·포인트·환급), 생활 정리(구독·청구서·일정),
+  찾기·조사(가격 비교·정보 찾기), 예약·여행, 문서·업무(정리·요약).
+- **전화 걸기·문자 보내기는 아직 못 한다. 그런 제안은 만들지 마라.**
+- 각 항목:
+  "title": 20자 안쪽 명령형 한 줄 (예: "이번 달 구독료 정리해 줘")
+  "body": 왜 지금 쓸모 있는지 2문장. 사용자 상황을 근거로.
+  "request": 실제로 눌렀을 때 나에게 보낼 문장(그대로 실행 가능하게 구체적으로)
+  "category": 다음 중 하나 — {cats}
+
+JSON 배열만 출력해라. 설명·코드펜스 없이.
+[{{"title":"...","body":"...","request":"...","category":"..."}}]"""
+
+
+_GEN = {"running": False, "started": 0.0}
+
+
+def is_generating():
+    # 3분이 지나도 안 끝나면 죽은 것으로 본다(스레드가 예외로 끝났을 때).
+    return _GEN["running"] and (time.time() - _GEN["started"] < 180)
+
+
+def generate_async():
+    """제안 새로 만들기를 뒤에서 돌린다.
+
+    예전에는 요청 안에서 만들었다. 그래서 제미나이 응답이 늦으면
+    제안 탭이 몇 분씩 '불러오는 중'에 묶였다(2026-12-05 사용자 신고).
+    이제는 지금 있는 목록을 바로 보여 주고, 새 목록은 뒤에서 만든다.
+    """
+    if is_generating():
+        return False
+    _GEN["running"] = True
+    _GEN["started"] = time.time()
+
+    def work():
+        try:
+            generate(force=True)
+        except Exception:
+            pass
+        finally:
+            _GEN["running"] = False
+
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+OLLAMA = "http://127.0.0.1:11434"
+
+
+def _gen_local(prompt):
+    """로컬 26B 로 JSON 을 생성한다. 실패하면 예외를 올려 폴백하게 한다."""
+    import httpx as _hx
+    import telemetry
+    model = _cfg.model_local()
+    with _hx.Client(timeout=_hx.Timeout(600.0, connect=10.0)) as c:
+        r = c.post(f"{OLLAMA}/api/chat", json={
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False, "think": False, "keep_alive": "15m",
+            "options": {"temperature": 0.15, "num_ctx": 16384},
+        })
+        r.raise_for_status()
+        j = r.json()
+    try:
+        telemetry.log_local(j, model, caller="ideas")
+    except Exception:
+        pass
+    return (j.get("message") or {}).get("content") or ""
+
+
+def generate(force=False) -> dict:
+    d = load()
+    if not force and d.get("ideas") and (time.time() - d.get("generated_at", 0)) < STALE_SEC:
+        return d
+    key = _key()
+    if not key:
+        return d
+    n = MAX_IDEAS
+    prompt = PROMPT.format(n=n, when=time.strftime("%Y-%m-%d %H:%M"),
+                           ctx=context_text()[:6000], cats=", ".join(CATEGORIES))
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 3000},
+    }
+    txt = None
+    # 1순위: 로컬 26B(ollama). 순수 JSON 생성이라 로컬로 충분하고 API 과금이 없다.
+    try:
+        txt = _gen_local(prompt)
+    except Exception:
+        txt = None
+    # 2순위(폴백): 로컬이 없거나 실패하면 flash-lite 로.
+    if not txt:
+        try:
+            with httpx.Client(timeout=120) as c:
+                r = c.post(f"{GEMINI_BASE}/{_cfg.model_lite()}:generateContent",
+                           params={"key": key}, json=payload)
+            if r.status_code == 200:
+                _j = r.json()
+                try:
+                    import telemetry
+                    telemetry.log_gemini(_j, _cfg.model_lite(), caller="ideas")
+                except Exception:
+                    pass
+                cand = (_j.get("candidates") or [{}])[0]
+                txt = "".join(p.get("text", "") for p in
+                              ((cand.get("content") or {}).get("parts") or []))
+        except Exception:
+            return d
+    if not txt:
+        return d
+
+    txt = re.sub(r"^```(?:json)?|```$", "", txt.strip(), flags=re.M).strip()
+    m = re.search(r"\[.*\]", txt, re.S)
+    if not m:
+        return d
+    try:
+        raw = json.loads(m.group(0))
+    except Exception:
+        return d
+
+    dismissed = set(d.get("dismissed") or [])
+    have = " ".join((x.get("title") or "") for x in d.get("ideas") or [])
+    out = []
+    for i, it in enumerate(raw):
+        title = (it.get("title") or "").strip()[:60]
+        body = (it.get("body") or "").strip()[:400]
+        req = (it.get("request") or "").strip()[:400]
+        cat = (it.get("category") or "추천").strip()
+        if not title or not req:
+            continue
+        if cat not in CATEGORIES:
+            cat = "추천"
+        iid = "i-" + str(abs(hash(title)) % 10**8)
+        if iid in dismissed or title in dismissed:
+            continue
+        out.append({"id": iid, "title": title, "body": body,
+                    "request": req, "category": cat})
+        if len(out) >= MAX_IDEAS:
+            break
+    if out:
+        d = {"generated_at": time.time(), "ideas": out,
+             "dismissed": d.get("dismissed") or []}
+        save(d)
+    return d
+
+
+def dismiss(iid: str) -> dict:
+    d = load()
+    d["ideas"] = [x for x in d.get("ideas") or [] if x.get("id") != iid]
+    dis = d.get("dismissed") or []
+    if iid not in dis:
+        dis.append(iid)
+    d["dismissed"] = dis[-200:]
+    save(d)
+    return d
+
+
+if __name__ == "__main__":
+    import sys
+    print(json.dumps(generate(force="--force" in sys.argv), ensure_ascii=False, indent=2))

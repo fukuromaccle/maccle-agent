@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>맥클 게스트 체험</title>
+<style>
+:root{
+  --bg:#0f1115; --panel:#171a21; --panel-2:#1e222b; --line:#272c36;
+  --ink:#e7e9ee; --ink-2:#a8b0bd; --ink-3:#6d7686;
+  --acc:#5b8cff; --acc-ink:#fff; --ok:#3ecf8e; --warn:#f0a03c;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',sans-serif;
+  display:flex;flex-direction:column;height:100dvh;overflow:hidden;
+}
+header{
+  flex:0 0 auto;display:flex;align-items:center;gap:10px;
+  padding:calc(10px + env(safe-area-inset-top)) 16px 10px;
+  border-bottom:1px solid var(--line);background:rgba(15,17,21,.92);
+  backdrop-filter:saturate(1.4) blur(10px);
+}
+.logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#5b8cff,#8f6bff);
+  display:flex;align-items:center;justify-content:center;font-size:14px;flex:0 0 auto}
+.ttl{font-weight:650;font-size:15px;letter-spacing:-.2px}
+.sub{font-size:11.5px;color:var(--ink-3);margin-top:1px}
+.timer{margin-left:auto;font-variant-numeric:tabular-nums;font-size:12.5px;
+  color:var(--ink-2);background:var(--panel-2);border:1px solid var(--line);
+  padding:5px 10px;border-radius:999px;white-space:nowrap}
+.timer.low{color:var(--warn);border-color:rgba(240,160,60,.35)}
+#log{flex:1 1 auto;overflow-y:auto;padding:16px 14px 6px;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch}
+.row{display:flex;margin-bottom:11px;animation:in .22s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+.row.me{justify-content:flex-end}
+.bub{max-width:84%;padding:10px 14px;border-radius:16px;font-size:15px;line-height:1.6;
+  white-space:pre-wrap;word-break:break-word}
+.row.ai .bub{background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:6px}
+.row.me .bub{background:var(--acc);color:var(--acc-ink);border-bottom-right-radius:6px}
+.sys{color:var(--ink-3);font-size:12.5px;text-align:center;margin:10px 0;width:100%}
+.typing{display:inline-flex;gap:4px;align-items:center;padding:3px 0}
+.typing i{width:6px;height:6px;border-radius:50%;background:var(--ink-3);animation:bl 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.18s}.typing i:nth-child(3){animation-delay:.36s}
+@keyframes bl{0%,100%{opacity:.25}50%{opacity:1}}
+footer{flex:0 0 auto;padding:8px 12px calc(10px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--line);background:var(--bg)}
+.composer{display:flex;gap:8px;align-items:flex-end;background:var(--panel);
+  border:1px solid var(--line);border-radius:20px;padding:6px 6px 6px 14px}
+#goal{flex:1 1 auto;background:transparent;border:0;color:var(--ink);font:inherit;
+  font-size:15.5px;line-height:1.45;resize:none;max-height:120px;padding:8px 0;outline:none}
+#goal::placeholder{color:var(--ink-3)}
+#send{flex:0 0 auto;width:36px;height:36px;border-radius:50%;border:0;background:var(--acc);
+  color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
+#send:disabled{opacity:.4}
+.hint{text-align:center;color:var(--ink-3);font-size:11px;margin:6px 0 0}
+.chips{display:flex;gap:7px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;font-size:13px;color:var(--ink-2);background:var(--panel-2);
+  border:1px solid var(--line);border-radius:999px;padding:7px 13px;cursor:pointer;white-space:nowrap}
+.chip:active{background:var(--line)}
+.over{position:fixed;inset:0;background:rgba(10,12,16,.94);display:none;
+  align-items:center;justify-content:center;padding:24px;z-index:50;text-align:center}
+.over.on{display:flex}
+.over .box{max-width:340px}
+.over .ic{font-size:44px;margin-bottom:14px}
+.over h2{font-size:19px;margin:0 0 10px}
+.over p{color:var(--ink-2);font-size:14.5px;line-height:1.6;margin:0}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">✦</div>
+  <div>
+    <div class="ttl">맥클 게스트 체험</div>
+    <div class="sub">웹·로그인·기억·예약까지 다 하는 체험판이에요</div>
+  </div>
+  <div class="timer" id="timer">--:--</div>
+</header>
+
+<div id="log"></div>
+
+<footer>
+  <div class="chips" id="chips">
+    <button class="chip" data-t="네이버에서 오늘 날씨 알려줘">오늘 날씨</button>
+    <button class="chip" data-t="example.com 열어서 제목 알려줘">페이지 열어 보기</button>
+    <button class="chip" data-t="wikipedia.org 열어서 첫 문단 읽어줘">위키 읽기</button>
+    <button class="chip" id="apiChip">API로 붙이기</button>
+  </div>
+  <div class="composer">
+    <textarea id="goal" rows="1" placeholder="무엇이든 시켜 보세요"></textarea>
+    <button id="send" aria-label="보내기">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+    </button>
+  </div>
+  <p class="hint">게스트 체험 · 결과는 게스트 전용 공간에만 저장돼요</p>
+</footer>
+
+<div class="over" id="apiOver">
+  <div class="box" style="max-width:520px;text-align:left">
+    <h2 style="text-align:center">AI 에이전트에 붙이기</h2>
+    <p style="margin-bottom:14px">이 링크는 채팅 화면 말고 <b>API 로도</b> 쓸 수 있어요. 다른 AI 에이전트에게 아래 주소를 주면 됩니다.</p>
+    <div style="background:#0b0d11;border:1px solid var(--line);border-radius:10px;padding:12px;
+      font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.7;
+      white-space:pre-wrap;word-break:break-all;color:#9fb6e8" id="apiText"></div>
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <button id="apiCopy" style="flex:1;padding:11px;border-radius:10px;border:0;background:var(--acc);
+        color:#fff;font:inherit;font-weight:600;cursor:pointer">주소 복사</button>
+      <button id="apiClose" style="flex:0 0 auto;padding:11px 16px;border-radius:10px;
+        border:1px solid var(--line);background:transparent;color:var(--ink-2);font:inherit;cursor:pointer">닫기</button>
+    </div>
+  </div>
+</div>
+
+<div class="over" id="over">
+  <div class="box">
+    <div class="ic">⌛</div>
+    <h2>체험 시간이 끝났어요</h2>
+    <p>이 링크는 만료되었습니다. 새 링크를 받으시면 다시 체험해 보실 수 있어요.</p>
+  </div>
+</div>
+
+<script>
+const TOKEN = "__TOKEN__";
+let EXPIRES = Number("__EXPIRES__") || 0;
+const log = document.getElementById('log');
+const goalEl = document.getElementById('goal');
+const sendBtn = document.getElementById('send');
+const timerEl = document.getElementById('timer');
+const overEl = document.getElementById('over');
+const apiOver = document.getElementById('apiOver');
+const apiText = document.getElementById('apiText');
+const apiChip = document.getElementById('apiChip');
+const BASE = location.origin;
+
+async function showApi(){
+  apiText.textContent = '불러오는 중...';
+  apiOver.classList.add('on');
+  try{
+    const r = await fetch(BASE + '/g/' + TOKEN + '/api');
+    const d = await r.json();
+    apiText.textContent =
+      'POST ' + d.endpoint + '\n' +
+      'Content-Type: application/json\n\n' +
+      '{"goal": "해 달라는 일"}\n\n' +
+      '→ {"ok": true, "answer": "결과"}';
+  }catch(e){
+    apiText.textContent = 'API 주소를 불러오지 못했어요.';
+  }
+}
+apiChip.addEventListener('click', showApi);
+document.getElementById('apiClose').addEventListener('click', ()=>apiOver.classList.remove('on'));
+document.getElementById('apiCopy').addEventListener('click', ()=>{
+  const t = apiText.textContent;
+  const ta = document.createElement('textarea');
+  ta.value = t; ta.style.cssText='position:fixed;top:50%;left:50%;opacity:.01;font-size:16px;z-index:9999';
+  document.body.appendChild(ta); ta.focus(); ta.select();
+  try{ document.execCommand('copy'); apiChip.textContent='복사됨'; }
+  catch(e){}
+  setTimeout(()=>{ta.remove();},100);
+});
+
+let busy = false;
+let lastKey = '';
+
+function esc(s){ return (s||'').replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+function bubble(role, text){
+  const row = document.createElement('div');
+  row.className = 'row ' + (role==='user' ? 'me' : 'ai');
+  const b = document.createElement('div');
+  b.className = 'bub';
+  b.innerHTML = esc(text).replace(/\n/g,'<br>');
+  row.appendChild(b);
+  log.appendChild(row);
+  return row;
+}
+
+function typing(){
+  const row = document.createElement('div');
+  row.className = 'row ai'; row.id = 'typing';
+  row.innerHTML = '<div class="bub"><span class="typing"><i></i><i></i><i></i></span></div>';
+  log.appendChild(row);
+  jump(log.scrollHeight);
+}
+
+function jump(top){
+  const prev = log.style.scrollBehavior;
+  log.style.scrollBehavior = 'auto';
+  log.scrollTop = top;
+  requestAnimationFrame(()=>{ log.scrollTop = top;
+    requestAnimationFrame(()=>{ log.scrollTop = top; log.style.scrollBehavior = prev||''; }); });
+}
+
+function render(items){
+  log.innerHTML = '';
+  if(!items.length){
+    const d = document.createElement('div');
+    d.className = 'sys';
+    d.textContent = '아래에 시키고 싶은 일을 적어 보세요.';
+    log.appendChild(d);
+  }
+  items.forEach(m => bubble(m.role==='user'?'user':'ai', m.text));
+  jump(log.scrollHeight);
+}
+
+function keyOf(items){
+  const l = items[items.length-1] || {};
+  return items.length + ':' + (l.ts||0) + ':' + ((l.text||'').length);
+}
+
+async function load(){
+  try{
+    const r = await fetch('/g/'+TOKEN+'/history');
+    if(r.status === 403){ expired(); return; }
+    const d = await r.json();
+    if(d.expires) EXPIRES = d.expires;
+    const items = d.items || [];
+    const k = keyOf(items);
+    if(k !== lastKey){ lastKey = k; render(items); }
+    busy = false; sendBtn.disabled = false;
+    tick();
+  }catch(e){}
+}
+
+function expired(){
+  overEl.classList.add('on');
+  sendBtn.disabled = true;
+  goalEl.disabled = true;
+}
+
+function tick(){
+  if(!EXPIRES){ timerEl.textContent = '--:--'; return; }
+  const left = Math.max(0, Math.round(EXPIRES - Date.now()/1000));
+  const m = Math.floor(left/60), s = left % 60;
+  timerEl.textContent = m + ':' + String(s).padStart(2,'0') + ' 남음';
+  timerEl.classList.toggle('low', left <= 60);
+  if(left <= 0){ expired(); return; }
+  setTimeout(tick, 1000);
+}
+
+async function send(text){
+  const goal = (text != null ? text : goalEl.value).trim();
+  if(!goal || busy) return;
+  if(EXPIRES && Date.now()/1000 >= EXPIRES){ expired(); return; }
+  goalEl.value = ''; goalEl.style.height = 'auto';
+  bubble('user', goal);
+  busy = true; sendBtn.disabled = true;
+  jump(log.scrollHeight);
+  typing();
+  try{
+    const r = await fetch('/g/'+TOKEN+'/task', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({goal})
+    });
+    if(r.status === 403){ document.getElementById('typing')?.remove(); expired(); return; }
+    if(r.status === 429){
+      document.getElementById('typing')?.remove();
+      const d = await r.json().catch(()=>({}));
+      bubble('ai', d.message || '오늘 체험 사용량이 다 찼어요. 내일 다시 열게요.');
+      busy = false; sendBtn.disabled = false;
+      return;
+    }
+  }catch(e){
+    document.getElementById('typing')?.remove();
+    bubble('ai', '연결에 문제가 생겼어요. 잠시 뒤 다시 시도해 주세요.');
+    busy = false; sendBtn.disabled = false;
+    return;
+  }
+  poll();
+}
+
+let pollTimer = null;
+function poll(){
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(async ()=>{
+    try{
+      const r = await fetch('/g/'+TOKEN+'/history');
+      if(r.status === 403){ document.getElementById('typing')?.remove(); expired(); return; }
+      const d = await r.json();
+      const items = d.items || [];
+      const k = keyOf(items);
+      const done = items.length && items[items.length-1].role === 'assistant';
+      if(k !== lastKey && done){
+        lastKey = k; render(items);
+        busy = false; sendBtn.disabled = false;
+        return;
+      }
+      if(!done){ poll(); return; }
+      busy = false; sendBtn.disabled = false;
+    }catch(e){ poll(); }
+  }, 1400);
+}
+
+sendBtn.onclick = ()=> send();
+goalEl.addEventListener('keydown', e=>{
+  if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); }
+});
+goalEl.addEventListener('input', ()=>{
+  goalEl.style.height = 'auto';
+  goalEl.style.height = Math.min(goalEl.scrollHeight, 120) + 'px';
+});
+document.querySelectorAll('.chip').forEach(c=>{
+  c.onclick = ()=> send(c.dataset.t);
+});
+
+load();
+</script>
+</body>
+</html>

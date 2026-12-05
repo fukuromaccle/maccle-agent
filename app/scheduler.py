@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""예약 작업 실행기.
+
+~/agent/schedules/*.json 을 읽어 때가 되면 작업 큐에 넣는다.
+파일 형식:
+{
+  "id": "morning-weather",
+  "title": "아침 날씨",
+  "goal": "네이버에서 서울 오늘 날씨 알려줘",
+  "at": "08:00",            # 매일 이 시각 (HH:MM)
+  "every": 30,              # (선택) at/from 부터 every 분마다
+  "from": "17:00",          # (선택) 반복 시작 시각. 없으면 at
+  "until": "21:00",         # (선택) 반복 끝 시각(이 시각 전까지만)
+  "days": [0,1,2,3,4,5,6],   # 0=월 ... 6=일, 없으면 매일
+  "once": "2026-12-04T09:00:00",  # 한 번만 할 때 (at 대신)
+  "model": "gemini-3.8-flash",
+  "notify": true,
+  "enabled": true,
+  "last_run": null
+}
+실행 후 last_run 을 파일에 되쓴다.
+"""
+import json
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import os as _os
+# 인스턴스마다 데이터 자리가 다르다(게스트는 AGENT_HOME 을 따로 받는다).
+import paths as _paths
+import config as _cfg
+AGENT = _paths.HOME
+SCHED = AGENT / "schedules"
+QUEUE = AGENT / "queue"
+LOG = AGENT / "logs" / "scheduler.log"
+
+SCHED.mkdir(parents=True, exist_ok=True)
+QUEUE.mkdir(parents=True, exist_ok=True)
+
+
+def log(msg):
+    line = f"[{time.strftime('%m-%d %H:%M:%S')}] {msg}"
+    print(line, flush=True)
+    with LOG.open("a") as f:
+        f.write(line + "\n")
+
+
+def due(job, now):
+    if not job.get("enabled", True):
+        return False
+    last = job.get("last_run")
+    last_dt = None
+    if last:
+        try:
+            last_dt = datetime.fromisoformat(last)
+        except Exception:
+            last_dt = None
+
+    once = job.get("once")
+    if once:
+        try:
+            when = datetime.fromisoformat(once)
+        except Exception:
+            return False
+        if now >= when and (last_dt is None or last_dt < when):
+            return True
+        return False
+
+    days = job.get("days")
+    if days is not None and now.weekday() not in days:
+        return False
+
+    # ── 반복 예약: "17:00 부터 30분마다 21:00 까지" 같은 것 ──
+    # at 만 있으면 하루 한 번이라 17:30·18:00 이 안 돈다(2026-12-03 실제 버그).
+    every = job.get("every")
+    if every:
+        try:
+            every = int(every)
+        except Exception:
+            every = 0
+        start_s = job.get("from") or job.get("at") or ""
+        end_s = job.get("until") or ""
+        try:
+            sh, sm = [int(x) for x in start_s.split(":")]
+        except Exception:
+            return False
+        window_start = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+        if end_s:
+            try:
+                eh, em = [int(x) for x in end_s.split(":")]
+                window_end = now.replace(hour=eh, minute=em, second=0, microsecond=0)
+            except Exception:
+                window_end = window_start + timedelta(hours=4)
+        else:
+            window_end = window_start + timedelta(hours=4)
+        if every <= 0 or now < window_start or now >= window_end:
+            return False
+        # 슬롯 기준으로 판정한다. "마지막 실행 + every 분" 으로 하면
+        # 17:00:09 에 돌았을 때 17:30:20 이 되어야 도는 식으로 20초씩 밀린다.
+        slot_idx = int((now - window_start).total_seconds() // (every * 60))
+        slot = window_start + timedelta(minutes=every * slot_idx)
+        return last_dt is None or last_dt < slot
+
+    at = job.get("at")
+    if not at:
+        return False
+    try:
+        hh, mm = [int(x) for x in at.split(":")]
+    except Exception:
+        return False
+    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if now < target:
+        return False
+    # 이미 오늘 돌았으면 건너뛴다
+    if last_dt and last_dt.date() == now.date():
+        return False
+    # 너무 늦게 켜졌을 때(2시간 이상 지난 예약)는 건너뛴다
+    if now - target > timedelta(hours=2):
+        return False
+    return True
+
+
+def engine_model():
+    """설정에서 고른 엔진을 따른다. 예약에 모델을 못 박지 않았으면 이걸 쓴다."""
+    try:
+        return _cfg.model_main()
+    except Exception:
+        return "gemini-3.8-flash"
+
+
+def precheck_note(timeout=60):
+    """알림장이 있는지 LLM 없이 먼저 확인한다.
+
+    반환: ("skip"|"run"|"error", 출력요약)
+    "알림장이 없습니다"/"이미 모두 동기화" → skip (LLM 을 깨우지 않는다)
+    "동기화 대상" 또는 LOGIN_REQUIRED(exit 2) → run
+    """
+    import subprocess
+    import sys as _sys
+    script = str(AGENT / "scripts" / "note_sync.py")
+    cmd = [_sys.executable, script, "--dry-run", "--non-interactive"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception as e:
+        return "error", f"{type(e).__name__}: {e}"
+    out = (p.stdout or "") + "\n" + (p.stderr or "")
+    if "LOGIN_REQUIRED" in out or p.returncode == 2:
+        return "run", "로그인 필요"
+    if "동기화 대상" in out:
+        return "run", "동기화 대상 있음"
+    if ("알림장이 없습니다" in out) or ("이미 모두 동기화" in out):
+        return "skip", "알림장 없음/이미 동기화"
+    return "error", out.strip()[-200:]
+
+
+def enqueue(job, now):
+    jid = f"{job['id']}-{now.strftime('%m%d%H%M')}"
+    payload = {
+        "id": jid,
+        "goal": job["goal"],
+        "model": job.get("model") or engine_model(),
+        "max_steps": int(job.get("max_steps", 22)),
+        "scheduled": job.get("id"),
+        "title": job.get("title", ""),
+    }
+    (QUEUE / f"{jid}.json").write_text(json.dumps(payload, ensure_ascii=False))
+    log(f"예약 실행: {job['id']} -> {jid}")
+
+
+def main():
+    log("스케줄러 시작")
+    while True:
+        now = datetime.now()
+        for f in sorted(SCHED.glob("*.json")):
+            try:
+                job = json.loads(f.read_text())
+            except Exception as e:
+                log(f"읽기 실패 {f.name}: {e}")
+                continue
+            try:
+                if due(job, now):
+                    pc = job.get("precheck")
+                    if pc == "note_sync":
+                        verdict, detail = precheck_note()
+                        if verdict == "skip":
+                            job["last_run"] = now.isoformat(timespec="seconds")
+                            f.write_text(json.dumps(job, ensure_ascii=False, indent=2))
+                            log(f"0토큰 스킵 {job.get('id')}: {detail}")
+                            continue
+                        log(f"사전 점검 {job.get('id')}: {verdict} ({detail})")
+                    enqueue(job, now)
+                    job["last_run"] = now.isoformat(timespec="seconds")
+                    # 한 번만 하기로 한 예약은 끝나면 스스로 꺼 둔다.
+                    # 안 그러면 '켜짐'인 채로 목록에 계속 남아 지난 예약이 쌓인다.
+                    if job.get("once"):
+                        job["enabled"] = False
+                        log(f"한 번 예약 완료 → 꺼 둠: {job.get('id')}")
+                    f.write_text(json.dumps(job, ensure_ascii=False, indent=2))
+            except Exception as e:
+                log(f"처리 실패 {f.name}: {e}")
+        time.sleep(20)
+
+
+if __name__ == "__main__":
+    import os as _o, sys as _s
+    if _o.environ.get("MACCLE_CANARY_MODE") == "1":
+        _s.stderr.write("canary mode: 백그라운드 워커는 실행하지 않습니다\n")
+        _s.exit(0)
+    main()

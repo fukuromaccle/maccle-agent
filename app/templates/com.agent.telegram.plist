@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  텔레그램 봇 서비스. install.sh 는 이 파일을 등록하지 않는다.
+  토큰을 ~/agent/secrets/telegram.key 에 넣은 뒤 아래처럼 쓴다.
+
+    sed "s|__HOME__|$HOME|g" app/templates/com.agent.telegram.plist \
+      > ~/Library/LaunchAgents/com.agent.telegram.plist
+    launchctl load ~/Library/LaunchAgents/com.agent.telegram.plist
+-->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.agent.telegram</string>
+  <key>ProgramArguments</key><array>
+    <string>__HOME__/agent/app/.venv/bin/python</string>
+    <string>__HOME__/agent/app/telegram_bridge.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>__HOME__/agent/app</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key><string>__HOME__</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/agent/logs/telegram.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/agent/logs/telegram.err.log</string>
+</dict></plist>

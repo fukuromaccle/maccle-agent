@@ -1,0 +1,4 @@
+# 공개 저장소에 올리지 않는 것
+app/__pycache__/
+*.pyc
+.DS_Store

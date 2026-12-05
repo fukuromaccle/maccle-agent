@@ -1,0 +1,6296 @@
+#!/usr/bin/env python3
+"""맥미니 에이전트 — 채팅 UI (서버 저장, 새로고침해도 유지)."""
+import asyncio
+import json
+import threading
+import os
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                                 RedirectResponse, StreamingResponse)
+
+import ideas
+import inbox
+import miniapps
+import secure_store
+import services
+import store
+
+# 인스턴스마다 데이터 자리가 다르다(게스트·데모는 AGENT_HOME 을 따로 받는다).
+import paths as _paths
+AGENT = _paths.HOME
+QUEUE = AGENT / "queue"
+OUT = AGENT / "out"
+HANDOFF = AGENT / "handoff"
+SECRETS = AGENT / "secrets"
+SCHED = AGENT / "schedules"
+WAITING = AGENT / "waiting"
+STATE = AGENT / "state"
+RUNNING = STATE / "running.json"
+CANCEL = STATE / "cancel.json"
+SKILLS = AGENT / "skills"
+DEFAULT_MODEL = os.environ.get("AGENT_MODEL", "gemini-3.8-flash")
+OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+ENGINE = STATE / "engine.json"
+
+for d in (QUEUE, OUT, HANDOFF, SECRETS, SCHED, SKILLS, WAITING):
+    d.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI()
+
+
+def _allowed_ip(ip: str) -> bool:
+    """테일넷(100.64/10), 사설망, 로컬만 허용한다."""
+    if not ip:
+        return False
+    if ip in ("127.0.0.1", "::1"):
+        return True
+    try:
+        parts = [int(x) for x in ip.split(".")]
+    except Exception:
+        return ip.startswith("::ffff:127.") or ip.startswith("fe80") or ip.startswith("fd")
+    if len(parts) != 4:
+        return False
+    a, b = parts[0], parts[1]
+    if a == 100 and 64 <= b <= 127:
+        return True
+    if a == 10:
+        return True
+    if a == 192 and b == 168:
+        return True
+    if a == 172 and 16 <= b <= 31:
+        return True
+    return False
+
+
+CODE_FILE = AGENT / "access_code.txt"
+OPEN_LAN = AGENT / "allow_lan_open"
+
+
+def _is_private_net(ip: str) -> bool:
+    """같은 집·사무실 와이파이(사설망)인지. 테일넷은 따로 본다."""
+    try:
+        parts = [int(x) for x in ip.split(".")]
+    except Exception:
+        return False
+    if len(parts) != 4:
+        return False
+    a, b = parts[0], parts[1]
+    return a == 10 or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31)
+
+
+def _is_tailnet(ip: str) -> bool:
+    try:
+        parts = [int(x) for x in ip.split(".")]
+    except Exception:
+        return False
+    return len(parts) == 4 and parts[0] == 100 and 64 <= parts[1] <= 127
+
+
+def _lan_ip() -> str:
+    """같은 와이파이에서 이 맥을 부를 때 쓸 주소(있으면)."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return ""
+
+
+def _access_code() -> str:
+    """같은 와이파이에서 들어올 때 한 번 넣는 코드. 처음 한 번만 만들고 계속 쓴다."""
+    try:
+        c = CODE_FILE.read_text().strip()
+        if c:
+            return c
+    except Exception:
+        pass
+    import secrets as _s
+    c = "".join(_s.choice("23456789abcdefghjkmnpqrstuvwxyz") for _ in range(8))
+    CODE_FILE.write_text(c + "\n")
+    try:
+        CODE_FILE.chmod(0o600)
+    except Exception:
+        pass
+    return c
+
+
+CODE_PAGE = """<!doctype html><meta charset="utf-8">
+<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name=theme-color content="#f4f2ee">
+<title>맥클</title>
+<style>
+ *{box-sizing:border-box}
+ body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;
+  background:#f4f2ee;color:#16150f;
+  font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;padding:24px}
+ .box{width:100%;max-width:360px}
+ .mark{width:44px;height:44px;border-radius:15px;background:#16150f;display:grid;place-items:center;
+  margin-bottom:20px}
+ .mark svg{width:26px;height:26px}
+ h1{font-size:21px;margin:0 0 8px;letter-spacing:-.02em}
+ p{font-size:14px;color:#77736a;margin:0 0 22px;line-height:1.6}
+ input{width:100%;padding:16px 18px;font-size:19px;letter-spacing:.18em;text-align:center;
+  border:1px solid #e4e0d8;border-radius:16px;background:#fff;outline:none;
+  font-family:ui-monospace,SFMono-Regular,monospace;transition:border-color .15s,box-shadow .15s}
+ input:focus{border-color:#16150f;box-shadow:0 0 0 4px rgba(22,21,15,.06)}
+ input::placeholder{letter-spacing:normal;font-family:inherit;font-size:15.5px;color:#a9a49a}
+ button{margin-top:12px;width:100%;padding:16px;border:0;border-radius:16px;background:#16150f;
+  color:#fff;font-size:16px;font-weight:600;cursor:pointer}
+ button:active{transform:scale(.985)}
+ .err{color:#b3392b;font-size:13.5px;margin-top:12px;min-height:20px;text-align:center}
+ .hint{margin-top:26px;font-size:12.8px;color:#9a958b;line-height:1.7;text-align:center}
+ .hint b{color:#77736a;font-weight:600}
+</style>
+<div class=box>
+  <div class=mark>
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.4" fill="#f4f2ee"/>
+      <circle cx="12" cy="12" r="7.2" fill="none" stroke="#f4f2ee" stroke-width="1.6" opacity=".55"/></svg>
+  </div>
+  <h1>맥클</h1>
+  <p>같은 와이파이로 들어왔어요.<br>한 번만 코드를 넣으면 이 기기에서는 다시 묻지 않습니다.</p>
+  <form method=post action="/unlock">
+    <input name=code autocomplete=off autocapitalize=off autocorrect=off spellcheck=false
+      inputmode=latin placeholder="코드 8자리" autofocus>
+    <button type=submit>들어가기</button>
+  </form>
+  <div class=err>__ERR__</div>
+  <div class=hint>
+    코드는 맥클 앱 <b>설정 → 접속 보안</b>에 있어요.<br>
+    방금 맥에 알림이 떴다면 그 코드를 넣어도 됩니다.
+  </div>
+</div>"""
+
+
+@app.middleware("http")
+async def guard(request, call_next):
+    ip = request.client.host if request.client else ""
+    if not _allowed_ip(ip):
+        return JSONResponse({"error": "허용되지 않은 접속"}, status_code=403)
+    # 같은 와이파이(사설망)에서 온 접속은 코드를 한 번 확인한다.
+    # 테일넷·로컬은 그대로 통과(폰에서 늘 쓰는 길).
+    if (_is_private_net(ip) and not _is_tailnet(ip)
+            and not OPEN_LAN.exists()):
+        cookie = request.cookies.get("mk")
+        path = request.url.path
+        if path.startswith("/unlock"):
+            pass
+        elif cookie and cookie == _access_code():
+            pass
+        elif path.startswith(("/icon-", "/manifest.webmanifest")):
+            pass
+        else:
+            _ping_owner_once()
+            return HTMLResponse(CODE_PAGE.replace("__ERR__", ""), status_code=401)
+    resp = await call_next(request)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
+PING_FILE = AGENT / "state" / "code_ping.txt"
+
+
+def _ping_owner_once():
+    """같은 와이파이에서 코드를 몰라 막혔을 때, 맥 앞에 있는 사람이 알 수 있게 알린다.
+    5분에 한 번만. 막다른 길이 되지 않게 하는 장치다."""
+    try:
+        now = time.time()
+        if PING_FILE.exists() and now - float(PING_FILE.read_text().strip() or 0) < 300:
+            return
+        PING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PING_FILE.write_text(str(now))
+        import subprocess
+        code = _access_code()
+        subprocess.run(
+            ["osascript", "-e",
+             f'display notification "코드 {code} — 폰에 넣으면 이 기기에서는 다시 묻지 않아요" '
+             f'with title "맥클: 같은 와이파이에서 접속 시도"'],
+            capture_output=True, timeout=8)
+    except Exception:
+        pass
+
+
+@app.post("/unlock")
+async def unlock(request: Request):
+    form = await request.form()
+    code = (form.get("code") or "").strip().lower()
+    if code != _access_code():
+        return HTMLResponse(CODE_PAGE.replace("__ERR__", "코드가 맞지 않아요."),
+                            status_code=401)
+    resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie("mk", code, max_age=60 * 60 * 24 * 365, httponly=True,
+                    samesite="lax")
+    return resp
+
+
+@app.get("/api/security")
+def api_security(request: Request):
+    ip = request.client.host if request.client else ""
+    trusted = ip in ("127.0.0.1", "::1") or _is_tailnet(ip)
+    return {"code": _access_code() if trusted else None,
+            "trusted": trusted,
+            "openLan": OPEN_LAN.exists(),
+            "lanIp": _lan_ip()}
+
+
+@app.post("/api/security/openlan")
+def api_security_openlan(request: Request, on: str = Form(default="0")):
+    ip = request.client.host if request.client else ""
+    if ip not in ("127.0.0.1", "::1") and not _is_tailnet(ip):
+        return JSONResponse({"ok": False, "reason": "테일넷·로컬에서만 바꿀 수 있어요"},
+                            status_code=403)
+    if on == "1":
+        OPEN_LAN.write_text("1\n")
+    else:
+        try:
+            OPEN_LAN.unlink()
+        except Exception:
+            pass
+    return {"ok": True, "openLan": OPEN_LAN.exists()}
+
+
+@app.get("/access-code")
+def access_code_show(request: Request):
+    """이 맥 앞에서(로컬) 볼 때만 코드를 보여 준다. 폰에 옮겨 넣기 쉽게."""
+    ip = request.client.host if request.client else ""
+    if ip not in ("127.0.0.1", "::1") and not _is_tailnet(ip):
+        return JSONResponse({"error": "로컬에서만 볼 수 있어요"}, status_code=403)
+    return {"code": _access_code()}
+
+
+def resume_waiting(kinds=("cred", "handoff"), service=None):
+    """대기 중인 작업을 큐로 되돌려 이어서 실행하게 한다."""
+    moved = []
+    for f in sorted(WAITING.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if d.get("kind") not in kinds:
+            continue
+        if service and d.get("kind") == "cred" and d.get("service") != service:
+            continue
+        d["resume"] = True
+        (QUEUE / f"{d['id']}.json").write_text(json.dumps(d, ensure_ascii=False))
+        f.unlink()
+        moved.append(d["id"])
+    return moved
+
+
+def has_key():
+    p = SECRETS / "gemini.key"
+    return p.exists() and p.read_text().strip() != ""
+
+
+def pending_handoff():
+    reqs = sorted(HANDOFF.glob("req-*.json"))
+    return json.loads(reqs[-1].read_text()) if reqs else None
+
+
+def running_info():
+    """실행 중 표시를 읽고, 프로세스가 실제로 살아 있는지 확인한다."""
+    try:
+        if not RUNNING.exists():
+            return None
+        d = json.loads(RUNNING.read_text())
+        pid = d.get("pid")
+        alive = False
+        if pid:
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+        d["alive"] = alive
+        return d
+    except Exception:
+        return None
+
+
+def active_job():
+    r = running_info()
+    if r and r.get("alive") and r.get("job"):
+        return r["job"]
+    q = sorted(QUEUE.glob("*.json"))
+    if q:
+        return q[0].stem
+    w = sorted(WAITING.glob("*.json"))
+    return w[0].stem if w else None
+
+
+def waiting_job():
+    w = sorted(WAITING.glob("*.json"))
+    if not w:
+        return None
+    try:
+        return json.loads(w[0].read_text())
+    except Exception:
+        return None
+
+
+def job_events(job_id):
+    f = OUT / f"events-{job_id}.jsonl"
+    if not f.exists():
+        return []
+    out = []
+    for ln in f.read_text().splitlines():
+        try:
+            out.append(json.loads(ln))
+        except Exception:
+            pass
+    return out
+
+
+CSS = ""  # 스타일은 PAGE 안에 포함
+
+PAGE = r"""<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5f3ef">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="맥클">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=2">
+<title>맥클</title>
+<style>
+:root{
+  --rail:56px;
+  --bg:#f5f3ef; --surface:#fff; --surface-2:#faf8f5;
+  --line:#e6e2db; --line-soft:#efebe5;
+  --ink:#171614; --ink-2:#5b5650; --ink-3:#918b83;
+  --accent:#171614; --accent-ink:#fff;
+  --ok:#2c7a58; --ok-bg:#e8f4ee;
+  --warn:#a9641b; --warn-bg:#fdf2e2;
+  --danger:#bf3b2e; --danger-bg:#fdeceb;
+  --r-lg:20px; --r-md:16px; --r-sm:12px;
+  --shadow:0 1px 2px rgba(23,22,20,.05),0 10px 28px -14px rgba(23,22,20,.16);
+  --shadow-sm:0 1px 2px rgba(23,22,20,.05);
+  --tab-h:60px;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#121110; --surface:#1c1b19; --surface-2:#232120;
+    --line:#302d2a; --line-soft:#282523;
+    --ink:#f2efea; --ink-2:#b3ada4; --ink-3:#847d74;
+    --accent:#f2efea; --accent-ink:#171614;
+    --ok:#6ec59b; --ok-bg:#1b2a23;
+    --warn:#e0a45e; --warn-bg:#2a2318;
+    --danger:#e8877a; --danger-bg:#2a1c1a;
+    --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 28px -14px rgba(0,0,0,.6);
+    --shadow-sm:0 1px 2px rgba(0,0,0,.3);
+  }
+}
+html[data-theme="dark"]{
+  --bg:#121110; --surface:#1c1b19; --surface-2:#232120;
+  --line:#302d2a; --line-soft:#282523;
+  --ink:#f2efea; --ink-2:#b3ada4; --ink-3:#847d74;
+  --accent:#f2efea; --accent-ink:#171614;
+  --ok:#6ec59b; --ok-bg:#1b2a23;
+  --warn:#e0a45e; --warn-bg:#2a2318;
+  --danger:#e8877a; --danger-bg:#2a1c1a;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 28px -14px rgba(0,0,0,.6);
+  --shadow-sm:0 1px 2px rgba(0,0,0,.3);
+  color-scheme:dark;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',system-ui,sans-serif;
+  background:var(--bg); color:var(--ink);
+  display:flex; flex-direction:column; height:100dvh; overflow:hidden;
+  font-size:16px; line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+  font-feature-settings:"kern" 1;
+}
+button,input,textarea{font-family:inherit;font-size:inherit;color:inherit}
+
+/* ---------- header ---------- */
+header{
+  flex:0 0 auto; display:flex; align-items:center; gap:8px;
+  /* 화면을 꽉 쓴다. 위는 상태 표시줄 바로 아래까지만 띄운다. */
+  padding:calc(2px + var(--sat-top, 0px)) 14px 6px;
+  /* 불투명 배경: 위쪽 안전영역까지 같은 색으로 덮어 '빈 띠'처럼 보이지 않게 한다 */
+  background:var(--bg);
+  border-bottom:1px solid var(--line-soft);
+  z-index:20;
+}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16.5px;letter-spacing:-.01em;flex:0 0 auto;white-space:nowrap}
+.brand .mark{
+  width:22px;height:22px;border-radius:8px;background:var(--ink);
+  display:grid;place-items:center;flex:0 0 auto;
+}
+.brand .mark svg{width:15px;height:15px;display:block}
+.hstat{
+  margin-left:auto;
+  font-size:12.5px;font-weight:600;color:var(--ink-3);
+  padding:5px 10px;border-radius:99px;background:var(--surface-2);border:1px solid var(--line-soft);
+  display:flex;align-items:center;gap:6px;white-space:nowrap;
+  flex:0 1 auto;min-width:0;overflow:hidden;
+}
+.hstat #hstat-t{flex:0 0 auto;white-space:nowrap}
+/* 좁은 화면에서는 상태 글자를 줄이고 점만 남긴다(오른쪽 위를 비운다) */
+@media (max-width:430px){
+  .hstat{padding:5px 8px}
+  .hstat #hstat-t{max-width:64px}
+}
+.hstat .p{width:6px;height:6px;border-radius:50%;background:var(--ink-3)}
+.hstat.run{color:var(--ok);background:var(--ok-bg);border-color:transparent}
+.hstat.run .p{background:var(--ok);animation:blink 1.1s infinite}
+.hstat.wait{color:var(--warn);background:var(--warn-bg);border-color:transparent}
+.hstat.wait .p{background:var(--warn)}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+
+/* ---------- chat ---------- */
+#chatview{flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden;min-height:0}
+#log{
+  flex:1 1 auto;overflow-y:auto;padding:18px 16px 8px;
+  overscroll-behavior:contain;scroll-behavior:smooth;
+  -webkit-overflow-scrolling:touch;scrollbar-width:thin;
+  scrollbar-color:rgba(0,0,0,.16) transparent;
+}
+#log::-webkit-scrollbar{width:6px}
+#log::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16);border-radius:99px}
+#log::-webkit-scrollbar-track{background:transparent}
+.page{scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.16) transparent}
+.page::-webkit-scrollbar{width:6px}
+.page::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16);border-radius:99px}
+.row{display:flex;margin-bottom:12px;animation:in .26s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.row.me{justify-content:flex-end}
+.bub{
+  /* 피클 UI 를 참고해 폭을 넓히고 글자를 키웠다.
+     좁은 말풍선은 긴 글에서 줄바꿈이 잦아 읽기 피로가 크다. */
+  max-width:min(92%,640px);padding:13px 17px;border-radius:18px;
+  font-size:16.5px;line-height:1.72;letter-spacing:-.012em;
+  white-space:pre-wrap;word-break:break-word;
+  box-shadow:var(--shadow-sm);
+}
+.me .bub{background:var(--accent);color:var(--accent-ink);border-bottom-right-radius:6px}
+.ai .bub{background:var(--surface);border:1px solid var(--line-soft);border-bottom-left-radius:6px}
+.ai .bub b{font-weight:700}
+.bub .mdl{margin:9px 0;padding-left:20px}
+/* 문단 사이를 띄운다. 빽빽하면 눈이 어디를 읽는지 놓친다. */
+.bub p{margin:0 0 10px}
+.bub p:last-child{margin-bottom:0}
+.bub blockquote{
+  margin:9px 0;padding:8px 12px;border-left:3px solid var(--line);
+  background:var(--surface-2);border-radius:0 8px 8px 0;
+  color:var(--ink-2);font-size:14px;
+}
+.bub .mdl li{margin:6px 0;padding-left:2px}
+.bub .mdl li::marker{color:var(--ink-3)}
+.sys .bub{
+  background:transparent;color:var(--ink-3);font-size:13px;
+  box-shadow:none;padding:2px 6px;text-align:center;max-width:100%;
+}
+.bub.err{border-color:color-mix(in srgb,var(--danger) 32%,transparent);background:var(--danger-bg)}
+.bub.next{
+  background:var(--surface-2);border:1px solid var(--line);
+  border-left:3px solid var(--ink);border-radius:var(--r-sm);
+}
+.bub.next .nx-t{
+  font-size:11.5px;font-weight:700;letter-spacing:.03em;
+  color:var(--ink-3);margin-bottom:6px;text-transform:uppercase;
+}
+.bub.next .nx-go{
+  display:block;margin-top:10px;padding:8px 13px;border-radius:10px;
+  border:1px solid var(--line);background:var(--surface);color:var(--ink);
+  font-size:13px;font-weight:600;cursor:pointer;
+}
+.bub.next .nx-go:active{transform:scale(.97)}
+
+/* steps */
+.steps{
+  max-width:90%;background:var(--surface);border:1px solid var(--line-soft);
+  border-radius:var(--r-md);padding:12px 14px;font-size:13.5px;color:var(--ink-2);
+  box-shadow:var(--shadow-sm);
+}
+/* 단계가 20개씩 쌓여도 카드가 화면을 다 먹지 않게 한다 */
+.steps details > div{
+  max-height:190px;overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.16) transparent;
+  -webkit-mask-image:linear-gradient(#000 calc(100% - 14px),transparent);
+  mask-image:linear-gradient(#000 calc(100% - 14px),transparent);
+}
+.steps details > div::-webkit-scrollbar{width:5px}
+.steps details > div::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16);border-radius:99px}
+.steps img.shot{max-height:150px;object-fit:cover;object-position:top;margin-top:10px}
+/* ---------- 맨 아래로 ----------
+   위로 올려 읽는 중에만 보인다. 누르면 맨 아래(최신)로 간다. */
+#jumpbottom{
+  position:fixed;right:84px;bottom:96px;pointer-events:auto;
+  width:38px;height:38px;border-radius:99px;display:flex;
+  align-items:center;justify-content:center;z-index:40;
+  background:var(--surface);color:var(--ink-2);
+  border:1px solid var(--line);box-shadow:var(--shadow-md);
+  transition:opacity .15s,transform .15s;
+}
+#jumpbottom svg{width:18px;height:18px}
+#jumpbottom:active{transform:scale(.92)}
+#jumpbottom[hidden]{display:none}
+/* ---------- 작업 중 화면 미리보기(고정) ---------- */
+#livepeek{flex:0 0 auto;padding:0 14px 6px;background:var(--bg)}
+#livepeek-toggle{
+  display:block;width:100%;padding:0;border:1px solid var(--line-soft);
+  border-radius:var(--r-md);overflow:hidden;background:var(--surface-2);
+  position:relative;cursor:zoom-in;
+}
+#livepeek-img{display:block;width:100%;max-height:120px;object-fit:cover;object-position:top}
+#livepeek-label{
+  position:absolute;left:8px;bottom:8px;font-size:11px;font-weight:600;
+  color:#fff;background:rgba(0,0,0,.55);padding:3px 8px;border-radius:99px;
+}
+#livepeek.big #livepeek-img{max-height:60vh;object-fit:contain;cursor:zoom-out}
+.steps summary{
+  cursor:pointer;font-weight:600;color:var(--ink);outline:none;
+  list-style:none;display:flex;align-items:center;gap:8px;
+}
+.steps summary::-webkit-details-marker{display:none}
+.spin{
+  width:13px;height:13px;border-radius:50%;flex:0 0 auto;
+  border:2px solid var(--line);border-top-color:var(--ink);
+  animation:spin .8s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+.steps.done .spin{display:none}
+.steps.done summary:before{
+  content:'';width:13px;height:13px;border-radius:50%;background:var(--ok);
+  background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
+  background-size:9px;background-repeat:no-repeat;background-position:center;
+}
+.st{position:relative;padding-left:15px;margin-top:7px;line-height:1.5;font-size:13px}
+.st:before{
+  content:'';position:absolute;left:3px;top:8px;width:4px;height:4px;
+  border-radius:50%;background:var(--line);
+}
+.st.run:before{background:var(--ink);animation:blink 1s infinite}
+.st.done:before{background:var(--ok)}
+.stepslog{margin:0 0 8px;font-size:13px}
+/* 기억 탭 — 마크다운 원문 대신 읽기 좋은 목록으로 */
+.memcard{padding:16px 16px 6px}
+.memsec{margin-top:16px}
+.memsec:first-child{margin-top:2px}
+.memsec-h{display:flex;align-items:center;gap:7px;margin:0 0 4px}
+.memsec-h:before{content:'';width:3px;height:11px;border-radius:2px;background:var(--ink);flex:0 0 auto;opacity:.75}
+.memsec-h b{font-size:12.5px;font-weight:700;color:var(--ink-2);letter-spacing:.01em;flex:1}
+.memsec-h span{font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.memrow{display:flex;gap:8px;align-items:flex-start;padding:9px 0 9px 10px;border-bottom:1px solid var(--line-soft)}
+.memsec .memrow:last-child{border-bottom:0}
+.memrow .mt{flex:1;min-width:0;font-size:14px;line-height:1.72;color:var(--ink);word-break:break-word;letter-spacing:-.003em}
+.memrow .mt em{font-style:normal;font-weight:650;color:var(--ink)}
+/* 긴 항목은 세 줄까지만 보이고 '더 보기'로 펼친다 */
+.memrow .mtext.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.memrow .more{display:block;margin-top:6px;background:none;border:0;padding:0;font:inherit;font-size:12px;font-weight:600;color:var(--accent);cursor:pointer}
+.memrow .more:hover{text-decoration:underline}
+.memrow .mx{flex:0 0 auto;display:flex;gap:1px;opacity:.35;transition:opacity .15s}
+.memrow:hover .mx,.memrow.open .mx{opacity:1}
+@media (hover:none){ .memrow .mx{opacity:.6} }
+.memrow .mx button{background:none;border:0;padding:2px 5px;font-size:11.5px;color:var(--ink-3);cursor:pointer;border-radius:5px;line-height:1.5}
+.memrow .mx button:hover{background:var(--surface-2);color:var(--ink)}
+.memrow .mx button.del:hover{color:var(--danger)}
+.memrow input.mi{flex:1;font:inherit;font-size:14px;padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.memadd{display:flex;gap:8px;padding:14px 0 12px;border-top:1px solid var(--line-soft);margin-top:4px}
+.memadd input{flex:1;font:inherit;font-size:14px;padding:11px 13px;border:1px solid var(--line);border-radius:11px;background:var(--surface)}
+.memadd button{flex:0 0 auto;padding:0 16px;border:0;border-radius:11px;background:var(--ink);color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.memempty{font-size:13.5px;color:var(--ink-3);padding:14px 0;line-height:1.7}
+/* 성격과 말투 카드 */
+.per-txt{font-size:14px;line-height:1.8;color:var(--ink);letter-spacing:-.003em}
+.per-txt p{margin:0 0 10px}
+.per-txt p:last-child{margin-bottom:0}
+.per-txt em{font-style:normal;font-weight:650}
+.per-h{font-size:12.5px;font-weight:700;color:var(--ink-2);margin:16px 0 6px;display:flex;align-items:center;gap:7px}
+.per-h:first-child{margin-top:0}
+.per-h:before{content:'';width:3px;height:11px;border-radius:2px;background:var(--ink);opacity:.75;flex:0 0 auto}
+.per-ul{margin:0 0 10px;padding-left:2px;list-style:none}
+.per-ul li{position:relative;padding-left:12px;margin-bottom:5px;line-height:1.75}
+.per-ul li:before{content:'';position:absolute;left:1px;top:10px;width:4px;height:4px;border-radius:50%;background:var(--line)}
+.per-edit{display:flex;margin-top:4px}
+.per-hint{font-size:12.5px;color:var(--ink-3);margin-top:6px;line-height:1.6}
+.stepslog summary{cursor:pointer;color:var(--ink-3);list-style:none}
+.stepslog summary::-webkit-details-marker{display:none}
+.stepslog .st{font-size:12.5px;color:var(--ink-3);padding:3px 0 3px 12px}
+.row.hassteps .msgcol{display:flex;flex-direction:column;max-width:min(92%,640px);min-width:0}
+.st.done:before{background:var(--ok)}
+.shot{
+  width:100%;border-radius:var(--r-md);border:1px solid var(--line-soft);
+  display:block;box-shadow:var(--shadow-sm);background:var(--surface-2);
+  max-height:260px;object-fit:cover;object-position:top;
+}
+
+/* ---------- composer ---------- */
+#chatview{position:relative}
+#composer{
+  position:relative;
+  flex:0 0 auto;padding:8px 14px calc(10px + env(safe-area-inset-bottom));
+  background:var(--bg);display:flex;flex-direction:column;gap:6px;
+}
+#composer .cbox{width:100%}
+.cbox{
+  flex:1;display:flex;align-items:flex-end;gap:8px;
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:24px;padding:6px 6px 6px 16px;
+  box-shadow:var(--shadow-sm);transition:border-color .15s;
+}
+.cbox:focus-within{border-color:var(--ink-3)}
+textarea{
+  flex:1;resize:none;border:0;background:transparent;
+  padding:9px 0;font-size:16px;line-height:1.4;max-height:132px;
+  outline:none;min-height:24px;
+}
+textarea::placeholder{color:var(--ink-3)}
+#send{
+  flex:0 0 auto;width:38px;height:38px;border-radius:50%;
+  background:var(--accent);color:var(--accent-ink);border:0;
+  display:grid;place-items:center;transition:opacity .15s,transform .12s;
+}
+#send:active{transform:scale(.94)}
+#send:disabled{opacity:.28}
+#attach{
+  flex:0 0 auto;width:34px;height:38px;border:0;background:none;color:var(--ink-3);
+  display:grid;place-items:center;padding:0;
+}
+#attach svg{width:20px;height:20px}
+#attach:active{transform:scale(.94)}
+#attachlist{
+  display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 8px;
+  max-width:680px;margin:0 auto;width:100%;
+}
+.afile{
+  display:flex;align-items:center;gap:6px;background:var(--surface);
+  border:1px solid var(--line);border-radius:10px;padding:5px 8px;
+  font-size:12px;color:var(--ink-2);max-width:100%;
+}
+.afile img{width:26px;height:26px;object-fit:cover;border-radius:6px}
+.afile .nm{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.afile button{border:0;background:none;color:var(--ink-3);padding:0 2px;font-size:14px;line-height:1}
+
+/* ---------- 오늘 맡겨 볼 일 ---------- */
+.ideacats{
+  display:flex;gap:7px;overflow-x:auto;padding:0 0 14px;margin:0 -16px 4px;
+  padding-left:16px;padding-right:16px;scrollbar-width:none;
+}
+.ideacats::-webkit-scrollbar{display:none}
+.ideacats button{
+  flex:0 0 auto;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-2);border-radius:999px;padding:7px 14px;font-size:13.5px;
+  font-weight:600;letter-spacing:-.01em;transition:background .15s,color .15s;
+}
+.ideacats button.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.idea{
+  background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--r-lg);
+  padding:16px 16px 14px;margin-bottom:12px;box-shadow:var(--shadow-sm);
+}
+.idea-tag{
+  display:inline-block;background:var(--surface-2);color:var(--ink-2);
+  border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:700;
+  letter-spacing:-.01em;margin-bottom:10px;
+}
+.idea-t{font-size:16px;font-weight:700;letter-spacing:-.02em;line-height:1.35}
+.idea-b{margin-top:7px;font-size:13.5px;line-height:1.62;color:var(--ink-2)}
+.idea-row{display:flex;gap:8px;margin-top:13px}
+.idea-row .btn{flex:1;margin-top:0}
+.idea-del{
+  flex:0 0 auto;width:42px;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-3);border-radius:var(--r-md);display:grid;place-items:center;
+}
+.idea-del svg{width:17px;height:17px}
+.idea-del:active{transform:scale(.96)}
+.idea-refresh{
+  display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--ink-3);
+  font-size:13px;font-weight:600;padding:6px 0 14px;
+}
+.idea-refresh svg{width:15px;height:15px}
+.loadmore{display:flex;justify-content:center;padding:10px 0 6px}
+.lm-btn{border:1px solid var(--line);background:var(--surface);color:var(--ink-2);
+  border-radius:999px;padding:7px 16px;font-size:13px;font-family:inherit;cursor:pointer}
+.idea-refresh.busy{opacity:.75;pointer-events:none}
+.idea-refresh.busy svg{animation:spin 1.1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- 연결된 서비스 ---------- */
+.svc-head{display:flex;align-items:baseline;gap:8px}
+.svc-count{margin-left:auto;font-size:13px;color:var(--ink-3);font-weight:600}
+.svc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:10px;margin-top:14px}
+.svc{
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  padding:10px 4px 8px;border-radius:14px;position:relative;
+  border:0;background:none;font:inherit;color:inherit;cursor:pointer;
+  transition:background .15s;
+}
+.svc:active{background:var(--surface-2)}
+.svc-ico{
+  width:46px;height:46px;border-radius:50%;display:grid;place-items:center;
+  font-size:20px;background:var(--surface-2);border:1px solid var(--line-soft);
+  position:relative;
+}
+.svc.ok .svc-ico{background:color-mix(in srgb,var(--ok) 14%,var(--surface-2));border-color:color-mix(in srgb,var(--ok) 30%,transparent)}
+.svc.off .svc-ico{opacity:.45}
+.svc.unknown .svc-ico{border-style:dashed}
+.svc.unknown .svc-dot{background:transparent;border-color:var(--surface);box-shadow:inset 0 0 0 2px var(--ink-3)}
+.svc-dot{
+  position:absolute;right:-1px;bottom:-1px;width:14px;height:14px;border-radius:50%;
+  border:2.5px solid var(--surface);background:var(--ink-3);
+}
+.svc.ok .svc-dot{background:var(--ok)}
+.svc.off .svc-dot{background:var(--danger)}
+.svc-name{font-size:11.5px;font-weight:600;text-align:center;line-height:1.25;
+  letter-spacing:-.01em;color:var(--ink-2)}
+.svc-state{font-size:10.5px;color:var(--ink-3);text-align:center}
+.svc-fix{
+  margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--surface-2);
+  font-size:12.5px;line-height:1.55;color:var(--ink-2);
+}
+.svc-fix b{color:var(--ink)}
+
+#tabbar{
+  flex:0 0 auto;display:flex;background:color-mix(in srgb,var(--bg) 92%,transparent);
+  backdrop-filter:saturate(180%) blur(14px);
+  border-top:1px solid var(--line-soft);
+  padding-bottom:env(safe-area-inset-bottom);
+  z-index:20;
+}
+#tabbar button{
+  flex:1;min-width:0;border:0;background:none;padding:8px 0 7px;
+  display:flex;flex-direction:column;align-items:center;gap:3px;
+  color:var(--ink-3);font-size:10px;font-weight:600;letter-spacing:-.02em;
+  transition:color .15s;position:relative;
+}
+.ico-wrap{position:relative;display:flex}
+.badge{
+  position:absolute;top:-5px;right:-9px;min-width:17px;height:17px;padding:0 5px;
+  border-radius:99px;background:var(--danger);color:#fff;font-size:10.5px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;line-height:1;
+  border:2px solid var(--bg);box-sizing:content-box;
+}
+[hidden]{display:none!important}
+#tabbar button svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round}
+#tabbar button.on{color:var(--ink)}
+#tabbar button.on:before{
+  content:'';position:absolute;top:0;width:26px;height:2.5px;border-radius:0 0 3px 3px;
+  background:var(--ink);
+}
+
+/* ---------- pages ---------- */
+.page{flex:1 1 auto;overflow-y:auto;padding:20px 16px 28px;display:none;min-height:0}
+.page.on{display:block}
+.page-h{margin:0 0 4px;font-size:22px;font-weight:700;letter-spacing:-.02em}
+.page-sub{margin:0 0 18px;font-size:13.5px;color:var(--ink-3);line-height:1.55}
+.card{
+  background:var(--surface);border:1px solid var(--line-soft);
+  border-radius:var(--r-lg);padding:16px;margin-bottom:12px;
+  box-shadow:var(--shadow-sm);
+}
+.card-h{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.card-t{font-size:15.5px;font-weight:700;letter-spacing:-.01em;flex:1}
+.card-m{font-size:13px;color:var(--ink-3);line-height:1.6;margin-top:3px}
+.field{margin-top:12px}
+.field label{display:block;font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+.field input,.field textarea,.field select{
+  width:100%;border:1px solid var(--line);border-radius:var(--r-sm);
+  padding:11px 13px;background:var(--surface-2);outline:none;
+  transition:border-color .15s,background .15s;
+}
+.field input:focus,.field textarea:focus{border-color:var(--ink-3);background:var(--surface)}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  border:0;border-radius:var(--r-sm);padding:11px 16px;
+  font-size:14.5px;font-weight:600;cursor:pointer;
+  transition:opacity .15s,transform .12s;
+}
+.btn:active{transform:scale(.985)}
+.btn.primary{background:var(--accent);color:var(--accent-ink);width:100%;margin-top:14px}
+.btn.primary:disabled{opacity:.5}
+.btn.ghost{background:var(--surface-2);color:var(--ink-2);border:1px solid var(--line);padding:8px 13px;font-size:13px}
+.btn.danger{background:transparent;color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 30%,transparent);padding:8px 13px;font-size:13px}
+.btn-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.addbtn{width:100%;padding:13px;border-style:dashed;margin-bottom:12px}
+.tag{
+  display:inline-flex;align-items:center;gap:5px;
+  font-size:11.5px;font-weight:700;padding:4px 9px;border-radius:99px;
+  background:var(--surface-2);color:var(--ink-3);border:1px solid var(--line-soft);
+}
+.tag.on{background:var(--ok-bg);color:var(--ok);border-color:transparent}
+.tag.off{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+.sec-h{
+  font-size:12.5px;font-weight:700;color:var(--ink-3);
+  letter-spacing:.05em;text-transform:uppercase;
+  margin:26px 2px 10px;display:flex;align-items:center;gap:8px;
+}
+.sec-h:after{content:'';flex:1;height:1px;background:var(--line-soft)}
+.empty{
+  text-align:center;padding:34px 20px;color:var(--ink-3);font-size:13.5px;line-height:1.7;
+}
+.empty .ico{
+  width:46px;height:46px;border-radius:15px;background:var(--surface-2);
+  border:1px solid var(--line-soft);display:grid;place-items:center;margin:0 auto 12px;
+}
+.empty .ico svg{width:22px;height:22px;stroke:var(--ink-3);fill:none;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round}
+.empty-t{font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:20px;width:100%}
+.qcard{
+  display:flex;flex-direction:column;align-items:flex-start;gap:3px;
+  text-align:left;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-md);padding:13px 14px;cursor:pointer;
+  box-shadow:var(--shadow-sm);transition:transform .12s,border-color .15s;
+  color:var(--ink);font-family:inherit;
+}
+.qcard:active{transform:scale(.975);border-color:var(--ink-3)}
+.qcard .qi{font-size:17px;line-height:1.2}
+.qcard .qt{font-size:13px;font-weight:600;line-height:1.42;color:var(--ink)}
+.qcard .qs{font-size:11.5px;color:var(--ink-3);font-weight:600}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  min-height:100%;box-sizing:border-box;padding-bottom:24px}
+/* 페이지 안의 빈 상태는 화면을 다 먹지 않는다. 그러면 그 아래 「+ 새 …」 버튼이
+   스크롤 밖으로 밀려 안 보인다(목표·예약 탭에서 실제로 그랬다). */
+.page .empty{min-height:0;padding:30px 16px 22px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:18px;padding:0 6px}
+.chip{
+  background:var(--surface);border:1px solid var(--line);border-radius:99px;
+  padding:9px 15px;font-size:13.5px;color:var(--ink-2);cursor:pointer;
+  box-shadow:var(--shadow-sm);transition:transform .12s,border-color .15s;
+}
+.chip:active{transform:scale(.97);border-color:var(--ink-3)}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:13.5px}
+.kv+.kv{border-top:1px solid var(--line-soft)}
+.kv .k{color:var(--ink-3);flex:0 0 auto;white-space:nowrap}
+.kv .v{color:var(--ink);font-weight:600;text-align:right;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.kv.block{display:block}
+.kv.block .k{display:block;font-size:12.5px;margin-bottom:4px}
+.kv.block .v{display:block;text-align:left;line-height:1.6;white-space:pre-wrap}
+
+/* handoff / cred card */
+.ho-live{position:relative;margin:10px 0 8px;border:1px solid var(--line);border-radius:12px;
+  overflow:hidden;background:#0b0d11}
+.ho-live{max-height:52vh;overflow-y:auto}
+.ho-live img{display:block;width:100%;height:auto}
+.ho-cur{position:absolute;left:0;right:0;bottom:0;padding:4px 8px;font-size:10.5px;
+  color:#cfd6e4;background:rgba(0,0,0,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ho-bar{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.ho-bar input{flex:1 1 140px;min-width:0;padding:8px 10px;border:1px solid var(--line);
+  border-radius:9px;font:inherit;font-size:13px;background:var(--surface)}
+.ho-bar .btn{padding:8px 11px;font-size:12.5px}
+.ho{
+  max-width:92%;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-lg);padding:16px;box-shadow:var(--shadow);
+}
+.ho .ho-t{font-size:15px;font-weight:700;display:flex;align-items:center;gap:7px;margin-bottom:6px}
+.ho .ho-t svg{width:17px;height:17px;stroke:var(--warn);fill:none;stroke-width:2;stroke-linecap:round}
+.ho .m{font-size:13px;color:var(--ink-2);line-height:1.6;margin-top:4px;word-break:break-all}
+.ho .m.dim{color:var(--ink-3);font-size:12.5px}
+.ho input{
+  width:100%;margin-top:10px;padding:12px 13px;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--surface-2);outline:none;font-size:16px;
+}
+.ho input:focus{border-color:var(--ink-3);background:var(--surface)}
+
+/* 날짜 구분선 */
+.daysep{
+  display:flex;align-items:center;gap:10px;margin:18px 4px 14px;
+  font-size:11.5px;font-weight:600;color:var(--ink-3);letter-spacing:.02em;
+}
+.daysep:before,.daysep:after{content:'';flex:1;height:1px;background:var(--line-soft)}
+
+/* 말풍선 아래 동작 */
+.msgcol{display:flex;flex-direction:column;align-items:flex-start;max-width:82%;min-width:0}
+.row.me .msgcol{align-items:flex-end}
+.msgcol .bub{max-width:100%}
+.mtime{font-size:11px;color:var(--ink-3);margin-right:2px;letter-spacing:-.01em}
+.acts{
+  display:flex;gap:2px;margin:3px 0 0;opacity:0;
+  transition:opacity .18s;pointer-events:none;flex-wrap:nowrap;
+}
+.acts button{white-space:nowrap}
+.row.ai.show-acts .acts,.row.ai:hover .acts{opacity:1;pointer-events:auto}
+/* 터치 기기에는 '마우스 올리기'가 없다. 마지막 답과 내 말풍선은 늘 보이게 둔다. */
+@media (hover:none){
+  .row.ai .acts{opacity:1;pointer-events:auto}
+}
+/* 내 말풍선의 시각·복사는 늘 보이고 늘 눌린다 */
+.row.me .acts{opacity:1;pointer-events:auto}
+.row.me .acts .mtime{opacity:1}
+.acts button{
+  border:0;background:transparent;color:var(--ink-3);
+  font-size:11.5px;font-weight:600;padding:4px 8px;border-radius:8px;
+  cursor:pointer;display:flex;align-items:center;gap:4px;
+}
+.acts button:hover{background:var(--surface-2);color:var(--ink)}
+.acts button:active{transform:scale(.96)}
+
+/* 마크다운 확장 */
+/* 지금 쓰는 모델 — 상태 배지 안에 작게 붙는다 */
+.hmodel{
+  font-size:10.5px;font-weight:600;color:var(--ink-3);
+  flex:0 1 auto;min-width:0;max-width:78px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  letter-spacing:-.01em;padding-left:7px;margin-left:1px;
+  border-left:1px solid var(--line);
+}
+.hmodel.local{color:var(--ok)}
+@media (max-width:430px){
+  .hmodel{max-width:56px;font-size:10px;padding-left:6px}
+}
+/* 답한 모델 이름 — 작고 흐리게, 본문 읽기를 방해하지 않게 */
+.bubmodel{
+  margin-top:5px;padding-left:2px;font-size:11.5px;font-weight:500;
+  color:var(--ink-3);letter-spacing:-.01em;user-select:none;
+}
+.bub .mdh{font-weight:700;font-size:16.5px;margin:16px 0 7px;letter-spacing:-.02em}
+.bub .mdh:first-child{margin-top:0}
+.bub pre{
+  margin:8px 0;padding:11px 13px;border-radius:10px;overflow-x:auto;
+  background:var(--surface-2);border:1px solid var(--line-soft);
+  font-size:12.8px;line-height:1.55;
+}
+.bub pre code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre}
+.bub code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:.92em;background:var(--surface-2);padding:1.5px 5px;border-radius:5px;
+}
+.bub a{color:#1a6ee0;text-decoration:underline;text-underline-offset:2px;font-weight:600}
+.bub .mdl{margin:6px 0;padding-left:18px}
+.bub ol.mdl{padding-left:20px}
+
+/* 접히는 카드 */
+details.kcard{padding:0}
+.ksum{display:flex;align-items:center;gap:8px;padding:16px;cursor:pointer;list-style:none}
+.ksum::-webkit-details-marker{display:none}
+.ksum .card-t{flex:1}
+details.kcard[open] .ksum{padding-bottom:6px}
+details.kcard>*:not(summary){margin-left:16px;margin-right:16px}
+details.kcard .card-m{margin-top:0}
+
+/* 절차(스킬) */
+.skill{border:1px solid var(--line-soft);border-radius:var(--r-sm);margin-top:8px;
+  background:var(--surface-2);overflow:hidden}
+.skill summary{padding:11px 13px;font-size:13.5px;font-weight:600;cursor:pointer;list-style:none;
+  display:flex;align-items:center;gap:8px}
+.skill summary>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sk-x{flex:0 0 auto;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;position:relative;
+  color:var(--ink-3);font-size:16px;font-weight:400;line-height:1}
+.sk-x:hover{background:var(--danger-bg);color:var(--danger)}
+.skill summary::-webkit-details-marker{display:none}
+.skillbody{margin:0;padding:0 13px 12px;font-size:12.2px;line-height:1.6;
+  white-space:pre-wrap;word-break:break-word;color:var(--ink-2);
+  font-family:inherit;max-height:240px;overflow:auto}
+.card-m.dim{color:var(--ink-3)}
+
+/* 목표 진행 기록 */
+.notes{margin-top:10px;padding:10px 12px;background:var(--surface-2);
+  border:1px solid var(--line-soft);border-radius:var(--r-sm)}
+.note{font-size:12.5px;color:var(--ink-2);line-height:1.55;padding:2px 0}
+.note+.note{border-top:1px dashed var(--line-soft);margin-top:4px;padding-top:5px}
+
+/* 요일 칩 */
+.dayrow{display:flex;gap:6px;flex-wrap:wrap}
+.daychip{
+  flex:1;min-width:38px;border:1px solid var(--line);background:var(--surface-2);
+  color:var(--ink-2);border-radius:10px;padding:9px 0;font-size:13px;font-weight:600;
+  cursor:pointer;transition:background .15s,color .15s,border-color .15s;
+}
+.daychip.on{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+
+/* 연결 상태 배너 */
+#offline{
+  position:fixed;left:50%;top:calc(8px + env(safe-area-inset-top));
+  transform:translate(-50%,-140%);opacity:0;z-index:120;
+  background:var(--warn);color:#fff;font-size:12.5px;font-weight:600;
+  padding:7px 15px;border-radius:99px;box-shadow:var(--shadow);
+  transition:transform .25s,opacity .25s;pointer-events:none;white-space:nowrap;
+}
+#offline.on{transform:translate(-50%,0);opacity:1}
+
+/* toast */
+#toast{
+  position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));
+  transform:translate(-50%,14px);opacity:0;pointer-events:none;
+  background:var(--ink);color:var(--bg);font-size:13.5px;font-weight:600;
+  padding:10px 18px;border-radius:99px;box-shadow:var(--shadow);
+  transition:opacity .22s,transform .22s;z-index:99;max-width:86vw;text-align:center;
+}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+#search-btn,#reload-btn{
+  width:32px;height:32px;border-radius:10px;border:0;
+  background:transparent;color:var(--ink-3);display:grid;place-items:center;cursor:pointer;
+  transition:background .15s,color .15s,transform .12s;
+}
+#reload-btn{margin-left:auto}
+#search-btn svg,#reload-btn svg{width:18px;height:18px}
+#search-btn:hover,#reload-btn:hover{background:var(--surface-2);color:var(--ink)}
+#reload-btn:active{transform:rotate(-90deg) scale(.92)}
+#reload-btn.spin svg{animation:reload-spin .7s linear}
+@keyframes reload-spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+#search-btn+ .hstat{margin-left:6px}
+#searchbar{
+  flex:0 0 auto;display:flex;align-items:center;gap:8px;
+  padding:8px 16px;border-bottom:1px solid var(--line-soft);background:var(--bg);
+}
+#searchbar[hidden]{display:none}
+#searchbar input{
+  flex:1;border:1px solid var(--line);background:var(--surface);border-radius:12px;
+  padding:8px 12px;font-size:14.5px;color:var(--ink);outline:none;
+}
+#searchbar input:focus{border-color:var(--ink-3)}
+#qcount{font-size:12px;color:var(--ink-3);white-space:nowrap}
+#qclose{
+  border:0;background:transparent;color:var(--ink-3);font-size:13px;font-weight:600;
+  padding:6px 8px;border-radius:8px;cursor:pointer;
+}
+#qclose:hover{background:var(--surface-2);color:var(--ink)}
+.row.hide{display:none}
+/* ---------- 넓은 화면(PC): 왼쪽 세로 메뉴 + 넓은 대화창 ---------- */
+@media (min-width:900px){
+  :root{--rail:232px}
+
+  /* 본문은 레일 오른쪽 전체를 쓴다 */
+  body{display:grid;grid-template-columns:var(--rail) 1fr;grid-template-rows:auto 1fr;
+       height:100dvh;overflow:hidden;padding:0}
+  #tabbar{
+    grid-column:1;grid-row:1 / span 2;
+    position:static;width:var(--rail);height:auto;max-height:none;
+    flex-direction:column;justify-content:flex-start;gap:4px;
+    padding:18px 12px 16px;border-top:0;border-right:1px solid var(--line-soft);
+    border-radius:0;overflow-y:auto;backdrop-filter:none;background:var(--surface-2);
+  }
+  #tabbar button{
+    flex:0 0 auto;flex-direction:row;justify-content:flex-start;gap:11px;
+    width:100%;padding:11px 12px;border-radius:12px;
+    font-size:14.5px;font-weight:600;letter-spacing:-.01em;
+  }
+  #tabbar button svg{width:21px;height:21px;flex:0 0 auto}
+  #tabbar button.on{background:var(--surface);box-shadow:var(--shadow-sm)}
+  #tabbar button.on:before{display:none}
+  /* 레일 맨 위에 이름표를 붙인다 */
+  #tabbar:before{
+    content:"맥클";display:block;font-size:19px;font-weight:800;letter-spacing:-.03em;
+    padding:2px 12px 16px;color:var(--ink);
+  }
+
+  header{grid-column:2;grid-row:1;padding:10px 26px 10px 26px;background:var(--bg)}
+  header .brand{display:none}
+  #menu-btn{display:none}
+
+  #chatview{grid-column:2;grid-row:2}
+  .page{grid-column:2;grid-row:2}
+  #searchbar{grid-column:2;grid-row:2;position:absolute;top:0;left:var(--rail);right:0;z-index:15}
+
+  /* 대화창을 넓게: 화면 폭에 맞춰 늘어나되 너무 넓지 않게 */
+  #log{max-width:920px;width:100%;margin:0 auto;padding:26px 32px 12px}
+  #composer{max-width:920px;width:100%;margin:0 auto;padding:10px 32px 22px}
+  .page{max-width:920px;width:100%;margin:0 auto;padding:26px 32px 40px}
+  .msgcol{max-width:74%}
+  #goal{font-size:16.5px}
+  #toast{bottom:32px;max-width:460px}
+  .hstat{font-size:13px}
+
+  /* 서랍·미니앱 화면도 레일만큼 비켜 준다 */
+  #drawer-panel{width:380px}
+  #appview{left:var(--rail)}
+}
+@media (min-width:900px) and (max-width:1180px){
+  :root{--rail:200px}
+}
+/* ---------- 미니앱 ---------- */
+.apphero{
+  background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--r-lg);
+  padding:16px;margin-bottom:14px;box-shadow:var(--shadow-sm);
+}
+.apphero textarea{
+  width:100%;min-height:108px;border:1px solid var(--line);border-radius:var(--r-sm);
+  background:var(--surface-2);padding:11px 13px;outline:none;line-height:1.55;
+  transition:border-color .15s,background .15s;
+}
+.apphero textarea:focus{border-color:var(--ink-3);background:var(--surface)}
+.apphero .btn.primary{margin-top:10px}
+.apphint{font-size:12.5px;color:var(--ink-3);line-height:1.6;margin-top:8px}
+.appgrid{display:grid;grid-template-columns:1fr;gap:10px}
+.appcard{
+  display:flex;align-items:center;gap:12px;background:var(--surface);
+  border:1px solid var(--line-soft);border-radius:var(--r-md);padding:13px 14px;
+  text-decoration:none;color:inherit;box-shadow:var(--shadow-sm);
+}
+.appcard:active{background:var(--surface-2)}
+.appico{
+  flex:0 0 auto;width:44px;height:44px;border-radius:13px;display:grid;place-items:center;
+  font-size:21px;background:var(--surface-2);border:1px solid var(--line-soft);
+}
+.appmeta{flex:1;min-width:0}
+.appname{font-size:15px;font-weight:700;letter-spacing:-.01em;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.appdesc{font-size:12.5px;color:var(--ink-3);line-height:1.5;margin-top:2px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.appdel{
+  flex:0 0 auto;width:34px;height:34px;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-3);border-radius:10px;display:grid;place-items:center;
+}
+.appdel svg{width:16px;height:16px}
+.appframe{
+  width:100%;height:100%;border:0;display:block;background:var(--bg);
+}
+#appview{position:fixed;inset:0;z-index:60;background:var(--bg);display:none;flex-direction:column}
+#appbar{max-width:none}
+#appview.on{display:flex}
+#appbar{
+  flex:0 0 auto;display:flex;align-items:center;gap:10px;
+  padding:calc(6px + var(--sat-top,0px)) 14px 8px;border-bottom:1px solid var(--line-soft);
+  background:var(--bg);
+}
+#appbar .t{font-size:15.5px;font-weight:700;flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#appbar button{
+  width:32px;height:32px;border-radius:10px;border:0;background:none;color:var(--ink-3);
+  display:grid;place-items:center;
+}
+#appbar button svg{width:18px;height:18px}
+#appbar .close{font-size:14px;font-weight:600;width:auto;padding:0 8px;color:var(--ink-2)}
+#appframe-wrap{flex:1 1 auto;min-height:0}
+
+/* ---------- 좁은 화면(아이폰) 머리글 ----------
+   오른쪽 위는 상태 표시줄·플로팅 버튼이 덮는다. 오른쪽에 붙는 것을 두지 않고
+   왼쪽에 [로고][상태점][새로고침][검색] 순서로 모은다. */
+/* 아이폰: 우상단 구석에 카메라 홀이 있는 기기가 있다.
+   오른쪽 위에 아무것도 두지 않는다 — 머리글 항목을 전부 왼쪽으로 모으고
+   오른쪽은 빈칸으로 남긴다(화면은 그대로 끝까지 쓴다). */
+@media (max-width:600px){
+  header{
+    gap:7px;
+    padding-left:calc(14px + env(safe-area-inset-left, 0px));
+    padding-right:14px;
+  }
+  .brand{font-size:15.5px;min-width:0;margin-right:2px;order:1}
+  .brand .mark{width:20px;height:20px}
+  .hstat{margin-left:0;order:2;padding:4px 9px;font-size:11.5px}
+  .hstat #hstat-t{max-width:48px}
+  #reload-btn{margin-left:0;order:3;width:30px;height:30px}
+  #search-btn{order:4;width:30px;height:30px}
+}
+/* 화면이 아주 낮은 기기(가로 모드)에서는 위 여백을 더 줄인다 */
+@media (max-height:420px){
+  header{padding-top:calc(0px + var(--sat-top, 0px));padding-bottom:4px}
+}
+
+/* ---------- 좁은 화면: 하단 탭바를 오른쪽 세로 레일로 ----------
+   아이폰은 우측 상단에 시계·와이파이·배터리가 있고 그 아래는 비어 있다.
+   그 자리를 쓴다. 위(상태 표시줄)와 아래(홈 인디케이터)는 비켜 둔다. */
+@media (max-width:600px){
+  body{padding-right:var(--rail,52px)}
+  #tabbar{
+    position:fixed; right:0; top:auto;
+    bottom:calc(14px + env(safe-area-inset-bottom,0px));
+    width:var(--rail,52px); height:auto; max-height:calc(100% - 240px);
+    flex-direction:column; justify-content:flex-end; gap:0;
+    padding:4px 0;
+    background:color-mix(in srgb,var(--bg) 92%,transparent);
+    backdrop-filter:saturate(180%) blur(14px);
+    border-top:0; border-left:1px solid var(--line-soft);
+    border-radius:16px 0 0 16px;
+    overflow-y:auto; overscroll-behavior:contain;
+  }
+  #tabbar button{
+    flex:0 0 auto; width:100%; padding:7px 0 6px;
+    font-size:9px; gap:2px; letter-spacing:-.04em;
+  }
+  #tabbar button svg{width:19px;height:19px}
+  #tabbar button.on:before{
+    top:50%; left:0; width:2.5px; height:20px;
+    transform:translateY(-50%); border-radius:0 3px 3px 0;
+  }
+  #appview{padding-right:var(--rail,52px)}
+}
+
+/* ---------- 서랍 ---------- */
+#menu-btn{width:32px;height:32px;border:0;background:none;color:var(--ink-2);
+  border-radius:10px;display:grid;place-items:center;flex:0 0 auto}
+#menu-btn svg{width:19px;height:19px}
+#drawer{position:fixed;inset:0;z-index:80;display:none}
+#drawer.on{display:block}
+#drawer-bg{position:absolute;inset:0;background:rgba(0,0,0,.28);opacity:0;
+  transition:opacity .22s}
+#drawer.on #drawer-bg{opacity:1}
+#drawer-panel{
+  position:absolute;left:0;top:0;bottom:0;width:min(84vw,330px);
+  background:var(--bg);border-right:1px solid var(--line-soft);
+  padding:calc(8px + var(--sat-top,0px)) 12px calc(10px + env(safe-area-inset-bottom,0px));
+  display:flex;flex-direction:column;overflow-y:auto;
+  transform:translateX(-102%);transition:transform .24s cubic-bezier(.3,.7,.3,1);
+  box-shadow:0 0 40px rgba(0,0,0,.12);
+}
+#drawer.on #drawer-panel{transform:none}
+.dw-head{display:flex;align-items:center;padding:6px 4px 12px}
+.dw-title{flex:1;font-size:17px;font-weight:800;letter-spacing:-.02em}
+#drawer-close{width:32px;height:32px;border:0;background:none;color:var(--ink-3);
+  border-radius:10px;display:grid;place-items:center}
+#drawer-close svg{width:18px;height:18px}
+.dw-sec{font-size:11.5px;font-weight:700;color:var(--ink-3);letter-spacing:.02em;
+  padding:14px 6px 6px}
+.dw-item{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;
+  text-align:left;padding:10px 8px;border-radius:12px;color:var(--ink)}
+.dw-item:active{background:var(--surface-2)}
+.dw-ico{width:26px;height:26px;border-radius:8px;background:var(--surface-2);
+  display:grid;place-items:center;font-size:14px;flex:0 0 auto;
+  border:1px solid var(--line-soft)}
+.dw-plus{font-size:17px;font-weight:600;color:var(--ink-3)}
+.dw-t{flex:1;min-width:0;font-size:14.5px;font-weight:600;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dw-t small{display:block;font-size:11.5px;font-weight:500;color:var(--ink-3);
+  margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dw-item.on{background:var(--surface-2)}
+.dw-ren{opacity:.55}
+.dw-x{flex:0 0 auto;width:26px;height:26px;border:0;background:none;color:var(--ink-3);
+  border-radius:8px;display:grid;place-items:center}
+.dw-x svg{width:14px;height:14px}
+.dw-empty{font-size:13px;color:var(--ink-3);padding:8px 10px 4px;line-height:1.5}
+.dw-foot{margin-top:auto;padding-top:16px}
+.dw-new{width:100%;display:flex;align-items:center;justify-content:center;gap:7px;
+  border:1px solid var(--line);background:var(--surface);border-radius:14px;
+  padding:11px;font-size:14px;font-weight:700;color:var(--ink)}
+.dw-new svg{width:17px;height:17px}
+
+#chat-thread{
+  flex:0 0 auto;display:flex;align-items:center;gap:7px;
+  padding:7px 16px;font-size:12.5px;color:var(--ink-2);
+  background:var(--surface-2);border-bottom:1px solid var(--line-soft);
+}
+#chat-thread .dot{width:6px;height:6px;border-radius:50%;background:var(--ink-3);flex:0 0 auto}
+#chat-thread b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-weight:700;color:var(--ink)}
+#chat-thread button{border:1px solid var(--line);background:var(--surface);color:var(--ink-2);
+  font-size:11.5px;font-weight:600;padding:4px 9px;border-radius:9px}
+
+/* ---------- 말풍선 반응·메뉴 ---------- */
+.row{position:relative;touch-action:pan-y}
+.msgcol{position:relative}
+.reactslot{
+  position:absolute;bottom:-9px;right:-4px;font-size:13px;line-height:1;
+  background:var(--bg);border:1px solid var(--line-soft);border-radius:99px;
+  padding:2px 5px;display:none;
+}
+.reactslot.on{display:block}
+.row.me .reactslot{right:auto;left:-4px}
+.emojibar{
+  position:absolute;z-index:30;top:-42px;left:6px;display:flex;gap:2px;
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  padding:5px 6px;box-shadow:0 6px 22px rgba(0,0,0,.16);animation:in .18s ease-out;
+}
+.row.me .emojibar{left:auto;right:6px}
+.emojibar button{border:0;background:none;font-size:19px;padding:3px 5px;border-radius:9px;line-height:1}
+.emojibar button:active{background:var(--surface-2)}
+.emojibar .emo-x{font-size:11.5px;font-weight:600;color:var(--ink-3);padding:0 7px}
+.msgsheet{position:fixed;inset:0;z-index:90;display:flex;align-items:flex-end}
+.ms-bg{position:absolute;inset:0;background:rgba(0,0,0,.3)}
+.ms-panel{
+  position:relative;width:100%;background:var(--bg);
+  border-radius:20px 20px 0 0;padding:10px 12px calc(12px + env(safe-area-inset-bottom));
+  animation:up .2s cubic-bezier(.3,.7,.3,1);
+}
+@keyframes up{from{transform:translateY(30px);opacity:.6}to{transform:none;opacity:1}}
+.ms-quote{
+  font-size:12.5px;color:var(--ink-3);line-height:1.5;padding:8px 10px;margin:4px 2px 8px;
+  background:var(--surface-2);border-radius:10px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.ms-item{
+  display:block;width:100%;text-align:left;border:0;background:none;
+  font-size:15px;font-weight:600;color:var(--ink);padding:13px 12px;border-radius:12px;
+}
+.ms-item:active{background:var(--surface-2)}
+.ms-cancel{color:var(--ink-3);font-weight:500;text-align:center}
+#replychip{flex:0 0 auto;padding:0}
+.rc-bar{
+  display:flex;align-items:center;gap:8px;background:var(--surface-2);
+  border:1px solid var(--line-soft);border-radius:12px;padding:7px 10px;
+}
+.rc-t{flex:1;min-width:0;font-size:12.5px;color:var(--ink-3);line-height:1.45;
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.rc-t b{color:var(--ink-2);margin-right:6px}
+#rc-x{border:0;background:none;color:var(--ink-3);font-size:13px;padding:2px 4px}
+
+@keyframes flashbox{0%{box-shadow:0 0 0 0 rgba(0,0,0,.14)}100%{box-shadow:0 0 0 8px rgba(0,0,0,0)}}
+.cbox.flash{animation:flashbox .8s ease-out}
+
+/* ---------- 복사 대체 창 ---------- */
+.cs-title{font-size:13px;color:var(--ink-3);padding:6px 4px 8px;line-height:1.5}
+.cs-text{
+  width:100%;min-height:130px;max-height:38vh;border:1px solid var(--line);
+  border-radius:12px;background:var(--surface-2);padding:11px 12px;
+  font-size:14px;line-height:1.55;resize:vertical;outline:none;
+  -webkit-user-select:text;user-select:text;
+}
+.cs-row{display:flex;gap:8px;margin-top:10px}
+.cs-row .btn{flex:1}
+
+/* ---------- PC 보정(맨 끝: 위 기본 규칙을 이긴다) ---------- */
+@media (min-width:900px){
+  #menu-btn{display:none!important}
+  header .brand{display:none!important}
+  header{justify-content:flex-end;gap:10px}
+  header .hstat{margin-left:0}
+  header #reload-btn{margin-left:auto}
+  header #reload-btn{width:36px;height:36px}
+  header #search-btn{width:36px;height:36px}
+  header #search-btn svg,header #reload-btn svg{width:20px;height:20px}
+  .hstat{padding:6px 13px;font-size:13px}
+  #tabbar button svg{stroke-width:1.7}
+  #tabbar:before{content:"맥클"}
+}
+
+/* PC 가독성: 제안 카드는 두 칸, 단추는 폭에 맞게 */
+@media (min-width:900px){
+  #idealist{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:14px;align-items:stretch}
+  #idealist .idea{margin-bottom:0;padding:20px 20px 18px;
+    display:flex;flex-direction:column}
+  #idealist .idea .idea-row{margin-top:auto}
+  #idealist .idea-t{font-size:17px}
+  #idealist .idea-b{font-size:14px;line-height:1.7}
+  .idea-row{justify-content:flex-end;align-items:center;margin-top:16px}
+  .idea-row .btn{flex:0 0 auto;padding:10px 22px;min-width:150px}
+  /* .btn.primary 는 width:100% 라서 그대로 두면 카드 밖으로 넘친다 */
+  .idea-row .btn.primary{width:auto;margin-top:0}
+  #idealist .idea-row{margin-top:16px;padding-top:0}
+  .ideacats button{font-size:13.5px;padding:8px 15px}
+  .card{padding:20px}
+  .card-t{font-size:17px}
+  .card-m{font-size:13.5px;line-height:1.7}
+  .page-h{font-size:26px}
+  .page-sub{font-size:14px}
+  .appgrid{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
+  .btn{font-size:14.5px;padding:11px 18px}
+  .bub{font-size:16px}
+  .mtime,.acts button{font-size:12px}
+  .field label{font-size:13px}
+  .field input,.field textarea,.field select{font-size:15px;padding:11px 13px}
+  .dw-item{padding:12px 10px}
+  .dw-t{font-size:15px}
+}
+
+/* 대화 속 파일 카드 */
+.filecard{display:inline-flex;align-items:center;gap:10px;margin:6px 0;padding:10px 14px 10px 10px;
+  border:1px solid #E6E6E6;border-radius:12px;background:#fff;text-decoration:none;color:inherit;
+  max-width:100%;flex-wrap:wrap;transition:border-color .15s, box-shadow .15s}
+.filecard:hover{border-color:#C9C9C9;box-shadow:0 2px 8px rgba(0,0,0,.06)}
+.filecard .fc-ico{font-size:24px;line-height:1;flex:0 0 auto}
+.filecard .fc-txt{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.filecard .fc-txt b{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+.filecard .fc-txt i{font-style:normal;font-size:11.5px;color:#8A8A8A}
+.filecard img{display:block;flex:1 0 100%;width:100%;max-width:260px;margin-top:8px;border-radius:8px}
+.bub .filecard{display:flex;width:100%}
+.bub .filecard img{max-width:100%}
+/* 보관함 */
+.libgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:4px}
+.libitem{display:block;border:1px solid #E8E8E8;border-radius:12px;overflow:hidden;background:#fff;
+  text-decoration:none;color:inherit;transition:border-color .15s,box-shadow .15s}
+.libitem:hover{border-color:#C9C9C9;box-shadow:0 2px 10px rgba(0,0,0,.06)}
+.li-thumb{height:104px;display:flex;align-items:center;justify-content:center;background:#FAFAFA;overflow:hidden}
+.li-thumb img{width:100%;height:100%;object-fit:cover}
+.li-ico{font-size:34px}
+.li-name{font-size:13px;font-weight:600;padding:9px 10px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.li-meta{font-size:11px;color:#8A8A8A;padding:0 10px 10px}
+@media(max-width:430px){ .libgrid{grid-template-columns:repeat(2,1fr);gap:10px} .li-thumb{height:92px} }
+/* ---------- 피클 테마 (data-skin="pickle") ---------- */
+html[data-skin="pickle"]{
+  --bg:#f4f7fb; --surface:#ffffff; --surface-2:#edf2f8;
+  --line:#dce5f0; --line-soft:#e7eef6;
+  --ink:#141923; --ink-2:#4e5968; --ink-3:#8b95a1;
+  --accent:#3182f6; --accent-ink:#ffffff;
+  --ok:#16a34a; --ok-bg:#eafaf0;
+  --warn:#d97706; --warn-bg:#fef3c7;
+  --danger:#e11d48; --danger-bg:#ffe4e6;
+  --r-lg:22px; --r-md:18px; --r-sm:13px;
+  --shadow:0 2px 6px rgba(20,25,35,.04),0 12px 28px -14px rgba(49,130,246,.18);
+  --shadow-sm:0 1px 3px rgba(20,25,35,.05);
+}
+@media (prefers-color-scheme:dark){
+  html[data-skin="pickle"]:not([data-theme="light"]){
+    --bg:#0f141c; --surface:#18202c; --surface-2:#202a38;
+    --line:#2b3648; --line-soft:#232d3d;
+    --ink:#f1f5f9; --ink-2:#b6c2d2; --ink-3:#7b889b;
+    --accent:#4aa3ff; --accent-ink:#0b1220;
+    --ok:#4ade80; --ok-bg:#142b1d;
+    --warn:#fbbf24; --warn-bg:#2b2210;
+    --danger:#fb7185; --danger-bg:#2e151d;
+  }
+}
+html[data-skin="pickle"][data-theme="dark"]{
+  --bg:#0f141c; --surface:#18202c; --surface-2:#202a38;
+  --line:#2b3648; --line-soft:#232d3d;
+  --ink:#f1f5f9; --ink-2:#b6c2d2; --ink-3:#7b889b;
+  --accent:#4aa3ff; --accent-ink:#0b1220;
+  --ok:#4ade80; --ok-bg:#142b1d;
+  --warn:#fbbf24; --warn-bg:#2b2210;
+  --danger:#fb7185; --danger-bg:#2e151d;
+}
+html[data-skin="pickle"] .brand .mark{
+  background:transparent;
+  width:26px;height:26px;border-radius:8px;
+  animation:pk-breathe 3.2s ease-in-out infinite;
+}
+@keyframes pk-breathe{
+  0%,100%{transform:translateY(0) scale(1)}
+  50%{transform:translateY(-1.5px) scale(1.04)}
+}
+html[data-skin="pickle"] .bub{
+  border-radius:20px;
+  padding:11px 15px;
+  line-height:1.58;
+}
+html[data-skin="pickle"] .me .bub{
+  background:var(--accent);color:var(--accent-ink);
+  border-bottom-right-radius:6px;
+  box-shadow:0 4px 12px -6px rgba(49,130,246,.45);
+}
+html[data-skin="pickle"] .ai .bub{
+  background:var(--surface);border:1px solid var(--line-soft);
+  border-bottom-left-radius:6px;
+  box-shadow:var(--shadow-sm);
+}
+html[data-skin="pickle"] .cbox{
+  border-radius:26px;padding:6px 7px 6px 17px;
+  border-color:var(--line);
+}
+html[data-skin="pickle"] .cbox:focus-within{
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent);
+}
+html[data-skin="pickle"] #tabbar button.on{color:var(--accent)}
+html[data-skin="pickle"] #tabbar button.on:before{background:var(--accent);border-radius:0 0 4px 4px}
+html[data-skin="pickle"] .card,
+html[data-skin="pickle"] .idea{
+  border-radius:22px;border-color:var(--line-soft);
+}
+html[data-skin="pickle"] .btn.primary{
+  background:var(--accent);color:var(--accent-ink);
+}
+</style>
+</head>
+<body>
+<div id="sat-probe" aria-hidden="true" style="position:fixed;top:0;left:0;width:1px;height:env(safe-area-inset-top,0px);pointer-events:none;opacity:0"></div>
+<header>
+  <button id="menu-btn" aria-label="메뉴" title="메뉴">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.4" fill="var(--bg)"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="var(--bg)" stroke-width="1.6" opacity=".55"/></svg></span>
+    맥클
+  </div>
+  <button id="reload-btn" aria-label="새로고침" title="새로고침">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11a8.5 8.5 0 1 0-2.6 6.4"/><path d="M20.5 4.5v6.5h-6.5"/></svg>
+  </button>
+  <button id="search-btn" aria-label="대화 검색" title="대화 검색">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4.5 4.5"/></svg>
+  </button>
+  <div class="hstat" id="hstat"><span class="p"></span><span id="hstat-t">준비됨</span><span class="hmodel" id="hmodel" title="지금 쓰는 모델"></span></div>
+</header>
+
+<div id="searchbar" hidden>
+  <input id="q" type="search" placeholder="대화에서 찾기" autocomplete="off">
+  <span id="qcount"></span>
+  <button id="qclose" aria-label="닫기">닫기</button>
+</div>
+
+<div id="chatview">
+  <div id="chat-thread" hidden></div>
+  <div id="log"></div>
+  <div id="livepeek" hidden>
+    <button id="livepeek-toggle" aria-label="화면 크게 보기">
+      <img id="livepeek-img" alt="지금 브라우저 화면">
+      <span id="livepeek-label">지금 화면</span>
+    </button>
+  </div>
+  <div id="composer">
+    <button id="jumpbottom" aria-label="맨 아래로" title="맨 아래로" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4v14"/><path d="M6 12.5l6 6 6-6"/>
+      </svg>
+    </button>
+    <div id="replychip" hidden></div>
+    <div class="cbox">
+      <button id="attach" aria-label="사진·파일 첨부" title="사진·파일 첨부">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.05l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.85 1.85 0 0 1-2.6-2.6l7.9-7.9"/></svg>
+      </button>
+      <input id="file" type="file" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.hwp,.hwpx" hidden>
+      <textarea id="goal" rows="1" placeholder="시키고 싶은 일을 적어 주세요"></textarea>
+      <button id="send" aria-label="보내기">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+    <div id="attachlist" hidden></div>
+  </div>
+</div>
+
+<div id="pageview" class="page"></div>
+
+<div id="drawer" aria-hidden="true">
+  <div id="drawer-bg"></div>
+  <aside id="drawer-panel">
+    <div class="dw-head">
+      <div class="dw-title">맥클</div>
+      <button id="drawer-close" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <button class="dw-item" id="dw-main">
+      <span class="dw-ico">💬</span><span class="dw-t">기본 채팅</span>
+    </button>
+    <div class="dw-sec">미니앱</div>
+    <button class="dw-item" id="dw-appmake">
+      <span class="dw-ico dw-plus">+</span><span class="dw-t">미니앱 만들기</span>
+    </button>
+    <div id="dw-apps"></div>
+    <div class="dw-sec">사이드 채팅</div>
+    <div id="dw-threads"></div>
+    <div class="dw-foot">
+      <button class="dw-new" id="dw-newthread">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        새 사이드 채팅
+      </button>
+    </div>
+  </aside>
+</div>
+
+<div id="appview">
+  <div id="appbar">
+    <button id="appback" aria-label="목록으로">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <div class="t" id="apptitle">앱</div>
+    <button id="appreload" aria-label="앱 새로고침">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.5 11a8.5 8.5 0 1 0-2.6 6.4"/><path d="M20.5 4.5v6.5h-6.5"/></svg>
+    </button>
+  </div>
+  <div id="appframe-wrap"><iframe id="appframe" class="appframe" title="미니앱"></iframe></div>
+</div>
+
+<nav id="tabbar">
+  <button data-tab="chat" class="on">
+    <span class="ico-wrap">
+      <svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.3 9.3 0 0 1-3.8-.8L3 21l1.9-5a8.2 8.2 0 0 1-.9-3.7 8.4 8.4 0 0 1 8.5-8.4 8.4 8.4 0 0 1 8.5 8.6z"/></svg>
+      <span class="badge" id="chat-badge" hidden></span>
+    </span>
+    대화
+  </button>
+  <button data-tab="lib">
+    <svg viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4.5A1.5 1.5 0 0 1 15 5.5v13a1.5 1.5 0 0 1-1.5 1.5H9z"/><path d="M15 6l3.4 12.6"/></svg>
+    보관함
+  </button>
+  <button data-tab="idea">
+    <svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.5.4.8 1 .8 1.6v.5h5.4v-.5c0-.6.3-1.2.8-1.6A6 6 0 0 0 12 3z"/></svg>
+    제안
+  </button>
+  <button data-tab="app">
+    <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>
+    앱
+  </button>
+  <button data-tab="mem">
+    <svg viewBox="0 0 24 24"><path d="M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v6h6"/></svg>
+    기억
+  </button>
+  <button data-tab="goal">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".6"/></svg>
+    목표
+  </button>
+  <button data-tab="sch">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3.2 2"/></svg>
+    예약
+  </button>
+  <button data-tab="set">
+    <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+    설정
+  </button>
+</nav>
+
+<div id="offline">맥클에 연결이 끊겼어요</div>
+<div id="toast"></div>
+
+<script>
+const log=document.getElementById('log'), goalEl=document.getElementById('goal'),
+  sendBtn=document.getElementById('send'), chatview=document.getElementById('chatview'),
+  pageview=document.getElementById('pageview'), hstat=document.getElementById('hstat'),
+  hstatT=document.getElementById('hstat-t'), toastEl=document.getElementById('toast');
+/* 안전 영역 보정.
+   iOS 홈화면 앱은 env() 값이 0 으로 오는 경우가 있어(실측) 직접 계산한다.
+   다만 위를 통째로 비우면 답답하므로 **절반만** 띄우고, 오른쪽 위만 넉넉히 비킨다. */
+(function(){
+  const probe=document.getElementById('sat-probe');
+  const root=document.documentElement;
+  const standalone=matchMedia('(display-mode: standalone)').matches ||
+    navigator.standalone===true;
+  const ua=navigator.userAgent||'';
+  const isiOS=/iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+  let h=0;
+  try{ h=probe.getBoundingClientRect().height||0; }catch(e){ h=0; }
+  if(!h && (standalone||isiOS)){
+    const w=Math.min(window.innerWidth,window.innerHeight);
+    h = w>=390 ? 59 : (w>=375 ? 50 : 44);
+  }
+  // 상태 표시줄 글자 바로 아래에 붙인다(여백 최소)
+  const top = h>0 ? Math.max(12, Math.round(h*0.36)) : 0;
+  if(top>0) root.style.setProperty('--sat-top', top+'px');
+  // 오른쪽은 상태 표시줄·플로팅 버튼을 피한다(홈화면 앱에서만)
+  if(standalone && isiOS){
+    const w=window.innerWidth;
+    root.style.setProperty('--sarr', (w<=430 ? 74 : 20)+'px');
+  }
+})();
+
+let busy=false, curJob=null, stream=null, toastTimer=null, jobWatch=null, lastUserText='';
+
+function el(t,c,h){const e=document.createElement(t);if(c)e.className=c;if(h!=null)e.innerHTML=h;return e;}
+function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+function fileExt(n){
+  const m=String(n||'').match(/\.([a-z0-9]+)$/i); return m?m[1].toLowerCase():'';
+}
+function fileIcon(ext){
+  return ({pdf:'📕',docx:'📘',doc:'📘',xlsx:'📗',xls:'📗',csv:'📗',
+           pptx:'📙',ppt:'📙',md:'📄',txt:'📄',
+           png:'🖼️',jpg:'🖼️',jpeg:'🖼️',gif:'🖼️',webp:'🖼️'})[ext] || '📎';
+}
+/* 서버가 만든 파일을 말풍선 안 카드로 그린다. [[file:파일이름|보이는이름]] */
+function fileCard(name, label){
+  const ext=fileExt(name);
+  const href='/out/'+encodeURIComponent(name);
+  const isImg=['png','jpg','jpeg','gif','webp'].includes(ext);
+  const a=document.createElement('a');
+  a.className='filecard'; a.href=href; a.target='_blank'; a.rel='noopener';
+  a.innerHTML='<span class="fc-ico">'+fileIcon(ext)+'</span>'+
+              '<span class="fc-txt"><b>'+esc(label||name)+'</b>'+
+              '<i>'+esc(ext.toUpperCase()||'파일')+' · 내려받기</i></span>';
+  if(isImg){
+    const im=document.createElement('img');
+    im.src=href; im.alt=label||name; im.loading='lazy';
+    a.appendChild(im);
+  }
+  return a;
+}
+/* 본문에 남은 [[file:...]] 자리를 실제 파일 카드로 바꾼다(텍스트 노드를 직접 훑는다). */
+function fillFileCards(root){
+  const re=/\[\[file:([^|\]]+)(?:\|([^\]]*))?\]\]/g;
+  const walker=document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  const targets=[]; let n;
+  while((n=walker.nextNode())){
+    if(n.nodeValue && n.nodeValue.indexOf('[[file:')>=0) targets.push(n);
+  }
+  for(const tn of targets){
+    const txt=tn.nodeValue; let m, last=0, hit=false;
+    const frag=document.createDocumentFragment(); re.lastIndex=0;
+    while((m=re.exec(txt))){
+      hit=true;
+      if(m.index>last) frag.appendChild(document.createTextNode(txt.slice(last,m.index)));
+      frag.appendChild(fileCard(m[1], m[2]||m[1]));
+      last=m.index+m[0].length;
+    }
+    if(!hit) continue;
+    if(last<txt.length) frag.appendChild(document.createTextNode(txt.slice(last)));
+    tn.parentNode.replaceChild(frag, tn);
+  }
+}
+function inlineMd(x){
+  return x
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
+}
+function fmt(t){
+  let s=esc(t||'');
+  // 코드 블록은 먼저 떼어 둔다(안쪽은 건드리지 않는다)
+  const codes=[];
+  s=s.replace(/```[a-zA-Z]*\n([\s\S]*?)```/g,(m,body)=>{
+    codes.push(body.replace(/\n$/,''));
+    return '\u0000CODE'+(codes.length-1)+'\u0000';
+  });
+  const lines=s.split('\n');
+  let out=[], buf=[], obuf=[];
+  // 번호 목록은 글 전체에서 이어 센다. 모델이 문단마다 '1.'부터 다시 쓰기 때문에
+  // 그 숫자를 그대로 믿으면 '1. 1. 1.' 이 된다.
+  let numSeq=0, obufStart=1;
+  const flush=()=>{
+    if(buf.length){ out.push('<ul class="mdl">'+buf.map(x=>'<li>'+inlineMd(x)+'</li>').join('')+'</ul>'); buf=[]; }
+    if(obuf.length){
+      out.push('<ol class="mdl"'+(obufStart>1?' start="'+obufStart+'"':'')+'>'+
+        obuf.map(x=>'<li>'+inlineMd(x)+'</li>').join('')+'</ol>');
+      obuf=[];
+    }
+  };
+  let qbuf=[];
+  const flushq=()=>{
+    if(qbuf.length){ out.push('<blockquote>'+qbuf.map(x=>inlineMd(x)).join('<br>')+'</blockquote>'); qbuf=[]; }
+  };
+  lines.forEach(ln=>{
+    let m;
+    // esc() 를 먼저 하므로 '>' 는 '&gt;' 로 들어온다. 둘 다 받는다.
+    if(m=ln.match(/^\s*(?:>|&gt;)\s?(.*)$/)){ flush(); qbuf.push(m[1]); return; }
+    if(qbuf.length) flushq();
+    if(m=ln.match(/^\s*[-•*]\s+(.*)$/)){ if(obuf.length) flush(); buf.push(m[1]); return; }
+    if(m=ln.match(/^\s*\d+[.)]\s+(.*)$/)){
+      if(buf.length) flush();
+      numSeq++;
+      if(!obuf.length) obufStart=numSeq;
+      obuf.push(m[1]); return;
+    }
+    if(m=ln.match(/^\s*#{1,4}\s+(.*)$/)){
+      flush(); numSeq=0;   // 소제목이 나오면 번호를 새로 센다
+      out.push('<div class="mdh">'+inlineMd(m[1])+'</div>'); return;
+    }
+    flush(); out.push(inlineMd(ln));
+  });
+  flush(); flushq();
+  let html=out.join('\n');
+  // 코드 블록을 먼저 되살린 뒤, 블록 태그에 붙은 줄바꿈을 지운다.
+  // (.bub 는 pre-wrap 이라 블록 사이 줄바꿈이 빈 줄처럼 벌어진다)
+  html=html.replace(/\u0000CODE(\d+)\u0000/g,(m,i)=>'<pre><code>'+esc(codes[+i])+'</code></pre>');
+  const BLK='(?:ul|ol|blockquote|pre|div class="mdh")';
+  html=html.replace(new RegExp('\\n(?=<'+BLK+')','g'),'');
+  html=html.replace(new RegExp('(</'+BLK+'>)\\n','g'),'$1');
+  html=html.replace(/\n{3,}/g,'\n\n');
+  return html;
+}
+function dayLabel(ts){
+  if(!ts) return '';
+  const d=new Date(ts*1000);
+  const now=new Date();
+  const same=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+  if(same(d,now)) return '오늘';
+  const y=new Date(now); y.setDate(now.getDate()-1);
+  if(same(d,y)) return '어제';
+  return d.getFullYear()+'. '+(d.getMonth()+1)+'. '+d.getDate()+'.';
+}
+function nearBottom(){ return log.scrollHeight-log.scrollTop-log.clientHeight < 120; }
+/* 프로그램으로 위치를 옮길 때는 부드러운 스크롤을 잠깐 끈다.
+   #log 에 scroll-behavior:smooth 가 걸려 있어서, 대화를 다시 그릴 때마다
+   맨 위(0)에서 맨 아래까지 화면이 훑고 내려가는 게 보인다. */
+function jumpScroll(top){
+  const prev=log.style.scrollBehavior;
+  log.style.scrollBehavior='auto';
+  log.scrollTop=top;
+  // 이미지·카드가 늦게 자리 잡으면 높이가 바뀌어 위치가 밀린다. 두 프레임 더 맞춘다.
+  requestAnimationFrame(()=>{
+    log.scrollTop=top;
+    requestAnimationFrame(()=>{
+      log.scrollTop=top;
+      log.style.scrollBehavior=prev||'';
+    });
+  });
+}
+function scrollDown(force){ if(force||nearBottom()) jumpScroll(log.scrollHeight); }
+
+/* ---------- 읽던 자리 기억 ----------
+   폰에서 다른 앱에 갔다 오면 iOS 가 페이지를 아예 새로 띄우기도 한다.
+   그때는 메모리에 있던 위치가 사라지므로 localStorage 에 남겨 둔다. */
+const LOGTOP_KEY='maccle.logtop';
+let logTopSaveT=0;
+function saveLogTop(force){
+  if(!log) return;
+  const now=Date.now();
+  if(!force && now-logTopSaveT<400) return;
+  logTopSaveT=now;
+  try{
+    /* ★위치는 '맨 위에서 몇 px'이 아니라 '바닥에서 몇 px'로 남긴다.
+       사진·카드가 늦게 붙어 높이가 커져도 같은 자리에 서기 때문이다. */
+    localStorage.setItem(LOGTOP_KEY, JSON.stringify({
+      fromBottom: Math.max(0, log.scrollHeight-log.clientHeight-log.scrollTop),
+      top:log.scrollTop, bottom:nearBottom(),
+      atTop: log.scrollTop<=4, ts:now
+    }));
+  }catch(e){}
+}
+function readLogTop(){
+  try{
+    const v=JSON.parse(localStorage.getItem(LOGTOP_KEY)||'null');
+    if(!v) return null;
+    if(typeof v.fromBottom!=='number' && typeof v.top!=='number') return null;
+    if(Date.now()-(v.ts||0) > 24*3600*1000) return null;
+    return v;
+  }catch(e){ return null; }
+}
+
+/* ★저장한 자리로 되돌린다.
+   한 번만 옮기면 안 된다. 새로 뜬 페이지는 대화를 다 그리기 전이라 높이가 작고,
+   그때 옮기면 브라우저가 위쪽으로 잘라 버린다. 그래서 몇 초 동안 계속 맞춘다. */
+let logRestoreTimer=null;
+function cancelRestore(){
+  if(logRestoreTimer){ clearInterval(logRestoreTimer); logRestoreTimer=null; }
+}
+function applyLogTop(v){
+  if(!log || !v) return;
+  let target;
+  if(v.bottom) target=log.scrollHeight;
+  else if(typeof v.fromBottom==='number')
+    target=log.scrollHeight-log.clientHeight-v.fromBottom;
+  else target=v.top;
+  jumpScroll(Math.max(0,target));
+}
+/* ★돌아왔을 때 scrollTop 이 이미 0 으로 리셋돼 있는 경우가 있다.
+   (iOS 가 화면을 되살리며 스크롤만 잃는 경우) 그때 0 을 믿으면 맨 위로 간다.
+   저장해 둔 값이 '맨 위가 아니었다'고 말하면 그쪽을 믿는다. */
+function lostPosition(){
+  if(!log) return null;
+  if(log.scrollTop>4) return null;
+  const v=readLogTop();
+  if(!v) return null;
+  if(v.atTop) return null;
+  if(Date.now()-(v.ts||0) > 10*60*1000) return null;
+  return v;
+}
+function restoreLogTop(ms){
+  const v=readLogTop();
+  if(!v) return;
+  const until=Date.now()+(ms||2600);
+  if(logRestoreTimer){ clearInterval(logRestoreTimer); logRestoreTimer=null; }
+  const step=()=>{
+    applyLogTop(v);
+    if(Date.now()>until){
+      cancelRestore();
+      if(typeof syncJumpBtn==='function') syncJumpBtn();
+    }
+  };
+  step();
+  logRestoreTimer=setInterval(step,150);
+}
+let wantFocus=false;   // 다른 탭에서 넘어왔을 때 '새 카드 자리'로 정확히 앉히라는 표식
+// 한 줄을 화면 위쪽(머리글 바로 아래)에 앉힌다. 카드가 길어도 처음부터 보인다.
+let lastFocusTs=0;   // 방금 초점을 옮겼는지(곧이어 바닥으로 내리는 이동을 막는다)
+function focusRow(row){
+  if(!row) return;
+  lastFocusTs=Date.now();
+  // 카드가 대화의 마지막 항목이면 스크롤이 바닥에 붙어 화면 아래로 밀린다.
+  // 아래에 빈 여백을 확보해 카드가 머리글 바로 아래에 오게 한다.
+  try{
+    let pad=document.getElementById('logpad');
+    const need=log.clientHeight-(row.offsetHeight||0)-28;
+    if(need>0){
+      if(!pad){ pad=el('div'); pad.id='logpad'; log.appendChild(pad); }
+      pad.style.height=need+'px';
+    } else if(pad){ pad.remove(); }
+  }catch(e){}
+  const d=row.getBoundingClientRect().top-log.getBoundingClientRect().top;
+  jumpScroll(Math.max(0, log.scrollTop+d-12));
+}
+function focusLast(){
+  const rows=[...log.querySelectorAll('.row.ai')];
+  const last=rows[rows.length-1];
+  if(last){ wantFocus=false; focusRow(last); }
+}
+function toast(msg){
+  toastEl.textContent=msg; toastEl.classList.add('on');
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>toastEl.classList.remove('on'),2200);
+}
+let CURMODEL='';
+function shortModel(n){
+  if(!n) return '';
+  return n.replace(/^gemini-/,'').replace(/-preview$/,'');
+}
+function setModelChip(name,isLocal){
+  const el2=document.getElementById('hmodel');
+  if(!el2) return;
+  CURMODEL=name||'';
+  if(!name){ el2.textContent=''; el2.style.display='none'; return; }
+  el2.style.display='';
+  el2.textContent=(isLocal?'⌂ ':'')+shortModel(name);
+  el2.classList.toggle('local', !!isLocal);
+  el2.title=(isLocal?'로컬 LLM · ':'API · ')+name;
+}
+function loadModelChip(){
+  fetch('/api/engine').then(r=>r.json()).then(d=>{
+    const e=d.engine||{};
+    setModelChip(e.mode==='local'?e.model:e.apiModel, e.mode==='local');
+  }).catch(()=>{});
+}
+function setStat(mode,text){
+  hstat.className='hstat'+(mode?' '+mode:'');
+  hstatT.textContent=text;
+}
+
+function hhmm(ts){
+  if(!ts) return '';
+  const d=new Date(ts*1000);
+  const h=d.getHours(), m=String(d.getMinutes()).padStart(2,'0');
+  return (h<12?'오전 ':'오후 ')+(h%12===0?12:(h%12))+':'+m;
+}
+/* ---------- 복사 ----------
+   이 콘솔은 http 주소라서 navigator.clipboard 가 아예 없거나 막힌다(보안 컨텍스트 아님).
+   예전엔 실패해도 '복사됨'만 띄워서 붙여넣기가 안 됐다. 순서대로 시도하고,
+   전부 실패하면 직접 고를 수 있는 칸을 띄운다. */
+function copyText(txt){
+  txt = txt == null ? '' : String(txt);
+  /* 순서가 중요하다.
+     ① execCommand 는 **누른 그 순간(사용자 제스처 안)** 에 동기로 불러야 iOS 가 허락한다.
+     ② navigator.clipboard 는 https 에서만 있고, 권한이 없으면 조용히 실패한다.
+     ③ 둘 다 안 되면 직접 골라 복사하는 창을 띄운다. */
+  if(copyByExec(txt)) return Promise.resolve(true);
+  if(navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext){
+    return navigator.clipboard.writeText(txt)
+      .then(()=>true)
+      .catch(()=>{ showCopySheet(txt); return false; });
+  }
+  showCopySheet(txt);
+  return Promise.resolve(false);
+}
+function copyByExec(txt){
+  /* iOS 사파리는 조건이 까다롭다.
+     - readonly 면 선택이 막혀 복사가 빈 값으로 된다
+     - 화면 밖(z-index:-1, top:-9999px)에 두면 복사가 안 된다
+     - 폰트가 16px 미만이면 확대되며 선택이 풀린다
+     그래서 '화면 안에, 투명하게, 읽기전용 아님'으로 둔다. */
+  let ta=null;
+  try{
+    ta=document.createElement('textarea');
+    ta.value=txt;
+    ta.setAttribute('autocapitalize','off');
+    ta.setAttribute('autocomplete','off');
+    ta.setAttribute('spellcheck','false');
+    // iOS 에서 복사용 칸을 골라도 키보드가 올라오지 않게
+    ta.setAttribute('inputmode','none');
+    ta.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;padding:0;margin:0;'+
+      'border:0;outline:0;opacity:0.01;font-size:16px;line-height:1;'+
+      '-webkit-user-select:text;user-select:text;z-index:2147483647';
+    document.body.appendChild(ta);
+    const sel=getSelection(); const saved=(sel&&sel.rangeCount)?sel.getRangeAt(0):null;
+    ta.focus({preventScroll:true});
+    ta.select();
+    try{ ta.setSelectionRange(0, ta.value.length); }catch(e){}
+    try{ ta.setSelectionRange(0, 999999); }catch(e){}
+    let ok=false;
+    try{ ok=document.execCommand('copy'); }catch(e){ ok=false; }
+    if(saved && sel){ try{ sel.removeAllRanges(); sel.addRange(saved); }catch(e){} }
+    try{ ta.blur(); }catch(e){}
+    ta.remove(); ta=null;
+    return !!ok;
+  }catch(e){
+    if(ta) ta.remove();
+    return false;
+  }
+}
+function showCopySheet(txt){
+  document.querySelectorAll('.copysheet').forEach(n=>n.remove());
+  const wrap=el('div','msgsheet copysheet');
+  const bg=el('div','ms-bg'); bg.onclick=()=>wrap.remove();
+  const sheet=el('div','ms-panel');
+  sheet.appendChild(el('div','cs-title','이 글을 길게 눌러 골라 복사해 주세요'));
+  const ta=document.createElement('textarea');
+  ta.className='cs-text'; ta.value=txt; ta.readOnly=false;
+  sheet.appendChild(ta);
+  const row=el('div','cs-row');
+  const sel=el('button','btn primary','전체 선택');
+  sel.onclick=()=>{ ta.focus(); ta.select(); ta.setSelectionRange(0,ta.value.length); };
+  const close=el('button','btn','닫기');
+  close.onclick=()=>wrap.remove();
+  row.appendChild(sel); row.appendChild(close);
+  sheet.appendChild(row);
+  wrap.appendChild(bg); wrap.appendChild(sheet);
+  document.body.appendChild(wrap);
+  setTimeout(()=>{ ta.focus(); ta.select(); }, 80);
+}
+
+function bubble(role,text,ts,model){
+  const r=el('div','row '+(role==='user'?'me':role==='sys'?'sys':'ai'));
+  r.dataset.ts=ts||''; r.dataset.role=role;
+  const b=el('div','bub'); b.innerHTML=fmt(text); fillFileCards(b);
+  const col=el('div','msgcol'); col.appendChild(b);
+  // 어떤 모델이 답했는지 말풍선 아래에 작게 남긴다
+  if(role!=='user' && model){
+    col.appendChild(el('div','bubmodel', '🧠 '+model));
+  }
+  r.appendChild(col);
+  const t=hhmm(ts);
+  if(role!=='sys'){
+    const acts=el('div','acts');
+    const cp=el('button',null,'복사');
+    cp.onclick=async ()=>{
+      const ok=await copyText(b.innerText);
+      if(ok){
+        cp.textContent='복사됨';
+        setTimeout(()=>cp.textContent='복사',1400);
+        toast('복사했어요');
+      }
+    };
+    if(t) acts.appendChild(el('span','mtime',esc(t)));
+    acts.appendChild(cp);
+    if(role!=='user'){
+      const rt=el('button',null,'다시 시도');
+      rt.onclick=()=>{
+        if(busy){toast('지금 하던 일이 끝나면 다시 할 수 있어요');return;}
+        const prev=[...log.querySelectorAll('.row.me .bub')].pop();
+        if(!prev){toast('다시 보낼 말이 없어요');return;}
+        goalEl.value=prev.innerText; goalEl.dispatchEvent(new Event('input'));
+        send();
+      };
+      acts.appendChild(rt);
+    }
+    col.appendChild(acts);
+  }
+  if(role!=='sys'){
+    const rx=el('div','reactslot'); rx.dataset.ts=String(ts||'');
+    const saved=reactionOf(ts); if(saved){ rx.textContent=saved; rx.classList.add('on'); }
+    col.appendChild(rx);
+  }
+  if(role!=='sys') attachMsgGestures(r,b);
+  log.appendChild(r);
+  scrollDown(); return r;
+}
+
+/* ---------- 말풍선 제스처: 왼쪽으로 밀면 메뉴, 길게 누르면 이모지 ---------- */
+function reactionOf(ts){
+  try{
+    const all=JSON.parse(localStorage.getItem('maccle.reactions')||'{}');
+    return all[String(ts||'')]||'';
+  }catch(e){ return ''; }
+}
+function setReaction(ts,emo){
+  let all={};
+  try{ all=JSON.parse(localStorage.getItem('maccle.reactions')||'{}'); }catch(e){ all={}; }
+  const k=String(ts||'');
+  if(!emo) delete all[k]; else all[k]=emo;
+  try{ localStorage.setItem('maccle.reactions',JSON.stringify(all)); }catch(e){}
+  document.querySelectorAll('.reactslot').forEach(n=>{
+    if(n.dataset.ts===k){
+      n.textContent=emo||''; n.classList.toggle('on',!!emo);
+    }
+  });
+}
+const EMOJI=['👍','❤️','😂','🎉','😮','🙏','🔥','👀'];
+function emojiBar(row){
+  const old=document.querySelector('.emojibar'); if(old) old.remove();
+  const bar=el('div','emojibar');
+  EMOJI.forEach(e=>{
+    const b=el('button',null,e);
+    b.onclick=(ev)=>{ ev.stopPropagation(); setReaction(row.dataset.ts,e); bar.remove(); toast('남겼어요'); };
+    bar.appendChild(b);
+  });
+  const ts=row.dataset.ts;
+  if(reactionOf(ts)){
+    const x=el('button','emo-x','지우기');
+    x.onclick=(ev)=>{ ev.stopPropagation(); setReaction(ts,''); bar.remove(); };
+    bar.appendChild(x);
+  }
+  row.appendChild(bar);
+  setTimeout(()=>{ const off=(ev)=>{ if(!bar.contains(ev.target)){ bar.remove(); document.removeEventListener('pointerdown',off);} };
+    document.addEventListener('pointerdown',off); }, 60);
+}
+function attachMsgGestures(row,b){
+  let sx=0, sy=0, moved=false, dragging=false, lp=null, pid=null;
+  const clear=()=>{ if(lp){ clearTimeout(lp); lp=null; } };
+  row.addEventListener('pointerdown',(ev)=>{
+    if(ev.button!==undefined && ev.button>0) return;
+    // 말풍선 안의 단추·링크를 누를 때는 제스처를 시작하지 않는다
+    if(ev.target.closest('button,a,input,textarea,.steps')) return;
+    pid=ev.pointerId; sx=ev.clientX; sy=ev.clientY; moved=false; dragging=false;
+    clear();
+    lp=setTimeout(()=>{ lp=null; if(!moved){ emojiBar(row); if(navigator.vibrate) navigator.vibrate(12); } }, 500);
+  });
+  row.addEventListener('pointermove',(ev)=>{
+    if(pid===null || ev.pointerId!==pid) return;
+    const dx=ev.clientX-sx, dy=ev.clientY-sy;
+    if(Math.abs(dx)>7||Math.abs(dy)>7){ moved=true; clear(); }
+    if(dx<-14 && Math.abs(dx)>Math.abs(dy)*1.2){
+      dragging=true;
+      row.style.transition='none';
+      row.style.transform='translateX('+Math.max(-72,dx*0.7)+'px)';
+    }
+  });
+  const finish=(ev)=>{
+    if(pid===null) return;
+    clear();
+    const dx=(ev.clientX||sx)-sx;
+    row.style.transition='transform .18s';
+    row.style.transform='';
+    const wasDrag=dragging; dragging=false; pid=null;
+    if(wasDrag && dx<-52){ openMsgSheet(row,b); if(navigator.vibrate) navigator.vibrate(10); }
+  };
+  row.addEventListener('pointerup',finish);
+  row.addEventListener('pointercancel',finish);
+  row.addEventListener('contextmenu',(ev)=>{ ev.preventDefault(); emojiBar(row); });
+}
+
+/* ---------- 답장 대상 ---------- */
+let replyTo=null;
+function setReplyTo(row,b){
+  replyTo={text:(b.innerText||'').slice(0,140), role:row.dataset.role};
+  renderReplyChip();
+  if(goalEl) goalEl.focus();
+}
+function clearReplyTo(){ replyTo=null; renderReplyChip(); }
+function renderReplyChip(){
+  const host=document.getElementById('replychip');
+  if(!host) return;
+  if(!replyTo){ host.hidden=true; host.innerHTML=''; return; }
+  host.hidden=false;
+  host.innerHTML='<div class="rc-bar"><div class="rc-t"><b>'+
+    (replyTo.role==='user'?'내 말':'맥클')+'</b>'+esc(replyTo.text)+'</div>'+
+    '<button id="rc-x" aria-label="답장 취소">✕</button></div>';
+  document.getElementById('rc-x').onclick=clearReplyTo;
+}
+
+function openMsgSheet(row,b){
+  document.querySelectorAll('.msgsheet').forEach(n=>n.remove());
+  const wrap=el('div','msgsheet');
+  const bg=el('div','ms-bg'); bg.onclick=()=>wrap.remove();
+  const sheet=el('div','ms-panel');
+  const quote=el('div','ms-quote', (b.innerText||'').slice(0,90));
+  sheet.appendChild(quote);
+  const mk=(label,fn,cls)=>{
+    const x=el('button','ms-item'+(cls?(' '+cls):''),label);
+    x.onclick=()=>{ wrap.remove(); fn(); };
+    sheet.appendChild(x);
+  };
+  mk('💬 이 말에 답장',()=>setReplyTo(row,b));
+  if(row.dataset.role!=='user'){
+    mk('🔁 이 답 이어서 시키기',()=>{
+      goalEl.value='앞선 답을 이어서: '; goalEl.dispatchEvent(new Event('input'));
+      setReplyTo(row,b); goalEl.focus();
+    });
+  } else {
+    mk('🔁 이걸 다시 시키기',()=>{
+      if(busy){toast('지금 하던 일이 끝나면 다시 할 수 있어요');return;}
+      goalEl.value=b.innerText; goalEl.dispatchEvent(new Event('input')); send();
+    });
+  }
+  mk('😀 이모지 남기기',()=>emojiBar(row));
+  mk('📋 복사',async ()=>{
+    const ok=await copyText(b.innerText);
+    if(ok) toast('복사했어요');
+  });
+  const cancel=el('button','ms-item ms-cancel','닫기'); cancel.onclick=()=>wrap.remove();
+  sheet.appendChild(cancel);
+  wrap.appendChild(bg); wrap.appendChild(sheet);
+  document.body.appendChild(wrap);
+}
+
+/* ---------- 대화 복원 ---------- */
+const SUGGEST=[
+  {t:'네이버에서 서울 오늘 날씨 알려줘', i:'☀️', s:'바로 확인'},
+  {t:'신청 들어온 거 확인해줘', i:'📋', s:'늘 하던 확인'},
+  {t:'유튜브에서 요즘 뜨는 영상 3개 찾아줘', i:'▶️', s:'찾아보기'},
+  {t:'매일 아침 8시에 날씨 알려줘', i:'⏰', s:'예약 걸기'}
+];
+function nextBubble(nxt){
+  const nr=el('div','row ai'); const nb=el('div','bub next');
+  nb.innerHTML='<div class="nx-t">이어서 할 만한 것</div>'+fmt(nxt)+
+    '<button class="nx-go">이걸로 할게요</button>';
+  const go=nb.querySelector('.nx-go');
+  go.onclick=()=>{
+    if(busy){toast('지금 하던 일이 끝나면 이어서 할게요');return;}
+    // 제안은 맥클이 한 말이므로 내 말풍선에 그 문장을 그대로 앉히지 않는다.
+    // 내가 한 말은 '네, 그걸로 할게요'이고, 무엇을 고른 건지는 ↪ 로 보여 준다.
+    goalEl.value='네, 그걸로 해 주세요. '+nxt;
+    goalEl.dispatchEvent(new Event('input'));
+    send('네, 그걸로 할게요\n↪ '+nxt);
+  };
+  nr.appendChild(nb);
+  return nr;
+}
+function emptyState(){
+  const w=el('div','empty');
+  w.innerHTML='<div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/>'+
+    '<circle cx="12" cy="12" r="7.6" opacity=".45"/></svg></div>'+
+    (curThread==='main'
+      ? '<div class="empty-t">무엇을 맡길까요?</div>'+
+        '크롬을 직접 열어 확인하고, 로그인이 필요하면 알려 드려요.'
+      : '<div class="empty-t">'+esc(curThreadTitle||'새 대화')+'</div>'+
+        '이 대화에서만 오가는 이야기예요. 기본 채팅과 따로 쌓입니다.');
+  const cs=el('div','qgrid');
+  SUGGEST.forEach(o=>{
+    const c=el('button','qcard');
+    c.innerHTML='<span class="qi">'+o.i+'</span><span class="qt">'+esc(o.t)+'</span><span class="qs">'+esc(o.s)+'</span>';
+    c.onclick=()=>{
+      goalEl.value=o.t; goalEl.dispatchEvent(new Event('input'));
+      goalEl.focus();
+      goalEl.classList.remove('flash'); void goalEl.offsetWidth; goalEl.classList.add('flash');
+      setTimeout(()=>goalEl.classList.remove('flash'),900);
+      setTimeout(()=>scrollDown(true),120);
+    };
+    cs.appendChild(c);
+  });
+  w.appendChild(cs);
+  log.appendChild(w);
+}
+function renderHistory(items){
+  /* 위로 올려 지난 대화를 읽는 중이면 화면을 바닥으로 끌어내리지 않는다.
+     새 결과가 도착해 다시 그려도 보던 자리를 그대로 지킨다. */
+  /* 페이지가 새로 뜬 직후(앱을 다녀와서)면 화면에 아무것도 없어 scrollTop 이 0 이다.
+     그때 0 을 '맨 위'로 믿으면 늘 위에서 시작한다. 저장해 둔 자리를 쓴다. */
+  const fresh = log.childElementCount===0;
+  /* ★0 으로 리셋된 상태(scrollTop 0)를 '맨 위에서 읽는 중'으로 착각하면 안 된다.
+     저장해 둔 값이 있으면 그것이 진실이다. */
+  const lost = fresh ? null : lostPosition();
+  const remembered = fresh ? readLogTop() : lost;
+  const keepTop = log.scrollTop;
+  const keepStill = remembered ? false : !nearBottom();
+  /* ★처음에는 최근 메시지만 그린다.
+     대화가 길어질수록 매번 전부 그려서 로딩이 느려졌다.
+     위로 올리면 그때 예전 것을 붙인다(읽던 자리는 지킨다). */
+  log.innerHTML='';
+  HIST_ALL=items.slice();
+  if(!items.length){ emptyState(); return; }
+  const CHUNK=Math.max(40, Math.min(HIST_SHOWN||0, items.length));
+  HIST_SHOWN=0;
+  const tail=items.slice(-CHUNK);
+  const top=el('div','loadmore'); top.id='loadmore';
+  top.innerHTML='<button class="lm-btn" onclick="loadOlder()">이전 대화 더 보기</button>';
+  log.appendChild(top);
+  HIST_TOP=top;
+  renderChunk(tail,true);
+  HIST_SHOWN=tail.length;
+  afterRenderP(items, fresh, remembered, keepTop, keepStill);
+}
+let HIST_ALL=[], HIST_SHOWN=0, HIST_TOP=null, HIST_LOADING=false;
+function renderChunk(list, bottom){
+  const frag=document.createDocumentFragment();
+  let lastDay=null;
+  const anchor=bottom?null:(HIST_TOP?HIST_TOP.nextSibling:log.firstChild);
+  let prevDay=null;
+  if(!bottom && anchor && anchor.classList && anchor.classList.contains('daysep')) prevDay=anchor.textContent;
+  list.forEach(m=>{
+    // 아직 끝나지 않은 작업의 '생각 중…' 기록은 일반 말풍선으로 그리지 않는다.
+    // 그리면 진행 카드와 겹쳐 '생각 중' 말풍선이 두 개로 보인다.
+    if(m.job && m.role==='assistant' && !m.done) return;
+    const day=dayLabel(m.ts);
+    if(day && day!==lastDay){
+      frag.appendChild(el('div','daysep',esc(day)));
+      lastDay=day;
+    }
+    if(m.origin){
+      const lab=el('div','row sys');
+      lab.appendChild(el('div','bub', '먼저 알려드려요 · '+esc(m.origin)+(m.title?' · '+esc(m.title):'')));
+      frag.appendChild(lab);
+    }
+    const row=bubble(m.role==='user'?'user':'ai', m.text, m.ts, m.model);
+    // 진행 카드였던 답은 '무슨 일을 했는지' 접이식으로 되살린다(새로고침해도 남는다)
+    if(m.role==='assistant' && Array.isArray(m.steps) && m.steps.length){
+      const shownSteps=m.steps.map(stepText).filter(Boolean);
+      if(shownSteps.length){
+        const det=el('details','stepslog');
+        const sum=el('summary',null,'무슨 일을 했는지 ('+shownSteps.length+'단계)');
+        const list=el('div');
+        shownSteps.forEach(t=>list.appendChild(el('div','st done',esc(t))));
+        det.appendChild(sum); det.appendChild(list);
+        const holder=el('div','steps'); holder.appendChild(det);
+        row.querySelector('.msgcol').insertBefore(holder, row.querySelector('.msgcol').firstChild);
+        row.classList.add('hassteps');
+      }
+    }
+    if(m.next && m.role==='assistant') frag.appendChild(nextBubble(m.next));
+    // 가장 최근 답변에는 동작을 항상 보이게
+    if(row.classList.contains('ai')) row.classList.add('show-acts');
+    frag.appendChild(row);
+  });
+  if(bottom) log.appendChild(frag);
+  else if(anchor) log.insertBefore(frag, anchor);
+  else log.appendChild(frag);
+}
+function loadOlder(){
+  if(HIST_LOADING) return;
+  const rest=HIST_ALL.slice(0, HIST_ALL.length-HIST_SHOWN);
+  if(!rest.length){ if(HIST_TOP) HIST_TOP.remove(); return; }
+  const chunk=rest.slice(-40);
+  HIST_LOADING=true;
+  const keepH=log.scrollHeight, keepTop=log.scrollTop;
+  log.style.scrollBehavior='auto';
+  renderChunk(chunk,false);
+  HIST_SHOWN+=chunk.length;
+  log.scrollTop = keepTop + (log.scrollHeight - keepH);
+  log.style.scrollBehavior='';
+  if(HIST_SHOWN>=HIST_ALL.length){ if(HIST_TOP) HIST_TOP.remove(); }
+  else if(HIST_TOP){
+    HIST_TOP.innerHTML='<button class="lm-btn" onclick="loadOlder()">이전 대화 더 보기 ('+
+      (HIST_ALL.length-HIST_SHOWN)+'개)</button>';
+  }
+  HIST_LOADING=false;
+}
+function afterRenderP(items, fresh, remembered, keepTop, keepStill){
+  // 마지막 것만 동작을 보인다
+  const ais=[...log.querySelectorAll('.row.ai.show-acts')];
+  ais.slice(0,-1).forEach(n=>n.classList.remove('show-acts'));
+  // 아침 보고처럼 긴 '먼저 알려드려요' 글이 마지막이면 맨 아래(끝줄)가 아니라
+  // 그 글의 **처음**이 보이게 둔다. 안 그러면 인사말을 놓치고 꼬리만 본다.
+  const last=items[items.length-1];
+  if(last && last.origin && (last.text||'').length>500){
+    const target=[...log.querySelectorAll('.row.sys')].pop();
+    if(target){
+      // offsetTop 은 offsetParent 기준이라 로그 위치에 따라 어긋난다. 화면 좌표로 계산한다.
+      const d=target.getBoundingClientRect().top-log.getBoundingClientRect().top;
+      jumpScroll(Math.max(0, log.scrollTop+d-10));
+      return;
+    }
+  }
+  if(remembered){
+    // 앱을 다녀온 참이면 보던 자리로 돌아간다(높이가 늦게 잡혀도 계속 맞춘다)
+    restoreLogTop(fresh?2600:1200);
+    if(typeof applySearch==='function') applySearch();
+    if(typeof syncJumpBtn==='function') setTimeout(syncJumpBtn,60);
+    return;
+  }
+  if(keepStill){
+    // 읽던 자리를 되돌린다(그 사이 새 글이 아래에 붙어도 위쪽은 그대로다)
+    jumpScroll(keepTop);
+    if(typeof applySearch==='function') applySearch();
+    if(typeof syncJumpBtn==='function') setTimeout(syncJumpBtn,60);
+    return;
+  }
+  // 방금 특정 카드에 초점을 맞췄거나 다른 탭에서 넘어온 참이면 바닥으로 내리지 않는다
+  if(!wantFocus && Date.now()-lastFocusTs>=600) scrollDown(true);
+  if(typeof applySearch==='function') applySearch();
+  if(typeof syncJumpBtn==='function') setTimeout(syncJumpBtn,60);
+}
+let histSeq=0;
+function loadHistory(){
+  /* 스레드를 빨리 바꾸면 이전 요청이 늦게 도착해 옛 대화를 덮어쓴다.
+     늦게 온 응답은 버린다. */
+  const seq=++histSeq;
+  const thread=curThread;
+  return fetch('/api/history?thread='+encodeURIComponent(thread)).then(r=>r.json()).then(h=>{
+    if(seq!==histSeq || thread!==curThread) return;
+    const k=msgKey(h.items||[]);
+    /* 내용이 그대로면 다시 그리지 않는다. 탭을 오갈 때마다 대화를 통째로
+       새로 그리면 스크롤이 맨 위로 튀었다가 내려오는 게 눈에 보인다. */
+    const same = (k===lastMsgKey && log.childElementCount>0);
+    lastMsgKey=k;
+    if(!same) renderHistory(h.items);
+    if(h.pausedJob) parkProgress();
+    if(h.handoff) showHandoff(h.handoff);
+    if(h.needCred) showCred(h.needCred.service, h.needCred.reason, h.needCred.url);
+    updateBadge(h.unread, h.unreadTitles);
+    if(h.active) attachJob(h.active, h.progress||[]);
+    if(!h.keyOk && !document.getElementById('key-card')) showKeyCard();
+  });
+}
+
+/* ---------- 안 읽은 자동 결과 ---------- */
+function updateBadge(n, titles){
+  const b=document.getElementById('chat-badge');
+  if(!b) return;
+  const onChat = chatview.style.display!=='none' && document.visibilityState==='visible';
+  if(onChat){
+    // 대화를 보고 있으면 바로 읽은 것으로 처리한다
+    b.hidden=true;
+    if(n>0) fetch('/api/read',{method:'POST'}).catch(()=>{});
+    return;
+  }
+  if(n>0){ b.hidden=false; b.textContent=n>9?'9+':String(n); }
+  else { b.hidden=true; }
+}
+
+/* ---------- 진행 카드 ---------- */
+const LABEL={goto:'페이지 열기',click:'누르기',type:'입력하기',scroll:'스크롤',
+  back:'뒤로 가기',read:'화면 읽기',ask_human:'사람에게 묻기',finish:'정리하기',
+  remember:'기억해 두기',add_schedule:'예약 걸기',add_goal:'목표 등록',
+  login_with_saved:'저장된 로그인 시도',need_login:'로그인 정보 묻기',
+  mac_app:'맥 앱 조작',mac_shot:'맥 화면 캡처'};
+function stepText(e){
+  const lab=LABEL[e.tool]||e.tool; const a=e.args||{};
+  if(e.tool==='goto'&&a.url){
+    // 긴 주소는 읽기 좋게 줄인다(호스트만 남기고 경로는 잘라 쓴다)
+    let u=a.url.replace(/^https?:\/\//,'');
+    try{ u=decodeURIComponent(u); }catch(e){}      // %EC%9D… → 한글
+    u=u.replace(/\?.*$/,'');                       // 물음표 뒤는 길기만 하고 의미가 없다
+    if(u.length>46) u=u.slice(0,44)+'…';
+    return lab+' — '+u;
+  }
+  if(e.tool==='click'){
+    // '누르기 — 47번'은 사용자에게 아무 의미가 없다. 무엇을 눌렀는지 보여 준다.
+    const t=(e.label||'').trim();
+    return t?lab+' — '+t:lab;
+  }
+  if(e.tool==='type'){
+    const t=(e.label||'').trim();
+    const v=(a.text||'').slice(0,30);
+    if(t&&v) return lab+' — '+t+'에 "'+v+'"';
+    if(v) return lab+' — "'+v+'"';
+    return t?lab+' — '+t:lab;
+  }
+  // 스크롤·읽기는 사용자에게 의미가 없다. 목록에서 뺀다.
+  if(e.tool==='scroll'||e.tool==='read') return '';
+  if(e.tool==='remember'&&a.fact) return lab+' — '+(a.fact||'').slice(0,30);
+  if(e.tool==='add_schedule'&&a.goal) return lab+' — '+(a.goal||'').slice(0,30);
+  return lab;
+}
+
+function attachJob(job, existing){
+  // 앞 작업의 감시·스트림이 살아 있으면 진행 카드가 두 개로 겹쳐 돈다
+  if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
+  if(stream){try{stream.close();}catch(e){}stream=null;}
+  if(curJob && curJob!==job){
+    document.querySelectorAll('#log .steps').forEach(n=>{
+      n.querySelectorAll('button.stop').forEach(b=>b.remove());
+      const d=n.querySelector('details'); if(d) d.open=false;
+      const im=n.parentElement&&n.parentElement.nextElementSibling;
+      if(im&&im.classList&&im.classList.contains('row')&&im.querySelector('.shot')) im.remove();
+    });
+  }
+  // 끝난 진행 카드는 접어 두고 새 카드만 펼친다
+  document.querySelectorAll('.steps.done').forEach(n=>{
+    const d=n.querySelector('details'); if(d) d.open=false;
+  });
+  curJob=job; busy=true; sendBtn.disabled=false;
+  setStat('run','작업 중');
+  const row=el('div','row ai'); const box=el('div','steps');
+  const det=el('details'); det.open=true;
+  const sum=el('summary');
+  sum.appendChild(el('span','spin'));
+  sum.appendChild(el('span',null,'생각하는 중…'));
+  const list=el('div'); det.appendChild(sum); det.appendChild(list); box.appendChild(det);
+  const stopBtn=el('button','btn ghost stop','멈추기');
+  stopBtn.style.marginTop='10px';
+  stopBtn.onclick=()=>cancelJob(stopBtn);
+  box.appendChild(stopBtn);
+  row.appendChild(box); log.appendChild(row);
+  const focusMe=wantFocus; wantFocus=false;
+  // 화면 캡처는 진행 카드 안에 작게 넣는다(큰 그림이 내 질문을 밀어내지 않게)
+  const img=null;   // 미리보기는 화면 아래 고정 패널(#livepeek)이 맡는다
+  // 예약에서 넘어온 경우에는 이 카드를 화면 위에 앉힌다. 아니면 평소처럼 바닥으로.
+  if(focusMe){
+    focusRow(row);
+    setTimeout(()=>focusRow(row),260);
+    setTimeout(()=>focusRow(row),900);
+  } else scrollDown();
+
+  const setSum=()=>{
+    const n=list.querySelectorAll('.st').length;
+    sum.lastChild.textContent = n ? ('진행 중 · '+n+'단계') : '생각하는 중…';
+  };
+  (existing||[]).forEach(e=>{ if(e.kind==='step'){ const t=stepText(e); if(t) list.appendChild(el('div','st done',esc(t))); }});
+  setSum();
+
+  // 미리보기는 화면 아래 고정 패널(#livepeek)이 맡는다.
+  const refreshShot=()=>{};
+  const tick=null;
+  // 작업이 실제로 살아 있는지 가끔 확인한다(프로세스가 죽어 표시만 남는 경우 대비)
+  const watch=setInterval(()=>{
+    fetch('/api/history').then(r=>r.json()).then(h=>{
+      if(!h.active && curJob===job){
+        clearInterval(watch);
+        if(stream){stream.close();stream=null;}
+        clearInterval(tick);
+        det.open=false; box.classList.add('done');
+        if(img) img.remove();
+        // 끝난 카드에 '멈추기' 버튼이 남아 있으면 아직 도는 것처럼 보인다
+        box.querySelectorAll('button.stop').forEach(b=>b.remove());
+        busy=false; sendBtn.disabled=false; curJob=null; setStat('','준비됨');
+        loadHistory();
+      }
+    }).catch(()=>{});
+  },6000);
+  jobWatch=watch;
+  if(stream) stream.close();
+  stream=new EventSource('/events/'+job);
+  stream.onmessage=(m)=>{
+    const e=JSON.parse(m.data);
+    if(e.kind==='step'){
+      list.querySelectorAll('.st.run').forEach(n=>{n.classList.remove('run');n.classList.add('done');});
+      const stxt=stepText(e);
+      if(stxt){ const d=el('div','st run',esc(stxt)); list.appendChild(d); }
+      setSum();
+      if(img) img.hidden=false;
+      setTimeout(refreshShot,400);
+      scrollDown();
+    } else if(e.kind==='log'){
+      list.appendChild(el('div','st',esc(e.text))); scrollDown();
+    } else if(e.kind==='need_cred'){
+      setSum(); setStat('wait','입력 필요');
+      showCred(e.service, e.reason, e.url);
+      setTimeout(refreshShot,800);
+    } else if(e.kind==='handoff'){
+      setStat('wait','사람 필요');
+      showHandoff({reason:e.reason,url:e.url});
+    } else if(e.kind==='done'){
+      clearCards();
+      finishJob(box,det,sum,list,e.answer,img,tick,e.next,e.model);
+    }
+  };
+  stream.onerror=()=>{ /* 자동 재연결 */ };
+}
+
+function finishJob(box,det,sum,list,answer,img,tick,nxt,model){
+  if(tick) clearInterval(tick);
+  if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
+  if(stream){stream.close();stream=null;}
+  det.open=false;
+  box.classList.add('done');
+  // 끝난 작업에는 멈추기 버튼이 남지 않게 한다
+  box.querySelectorAll('button.stop').forEach(n=>n.remove());
+  if(sum && sum.lastChild){
+    const cnt=list.querySelectorAll('.st').length;
+    sum.lastChild.textContent=cnt?('무슨 일을 했는지 ('+cnt+'단계)'):'무슨 일을 했는지';
+  }
+  if(img) img.remove();
+  const isErr=/^\s*⚠️/.test(answer||'');
+  const r=bubble('ai', answer||'', null, model);
+  if(isErr) r.querySelector('.bub').classList.add('err');
+  r.classList.add('show-acts');
+  log.querySelectorAll('.row.ai.show-acts').forEach(n=>{ if(n!==r) n.classList.remove('show-acts'); });
+
+  if(nxt && nxt.trim()) log.appendChild(nextBubble(nxt));
+  busy=false; sendBtn.disabled=false; curJob=null;
+  setStat('','준비됨');
+  scrollDown();
+  // 대기 중이던 다음 작업이 있으면 이어서 붙는다
+  setTimeout(()=>{
+    fetch('/api/history').then(r=>r.json()).then(h=>{
+      if(h.active && h.active!==curJob){ attachJob(h.active, h.progress||[]); }
+    }).catch(()=>{});
+  },900);
+}
+
+/* ---------- 작업 취소 ---------- */
+function cancelJob(btn){
+  if(btn){btn.disabled=true;btn.textContent='멈추는 중…';}
+  fetch('/api/cancel',{method:'POST'}).then(r=>r.json()).then(j=>{
+    if(!j.ok){toast(j.reason||'진행 중인 작업이 없어요');if(btn){btn.disabled=false;btn.textContent='멈추기';}return;}
+    toast('멈추라고 했어요');
+  }).catch(()=>toast('취소 요청을 보내지 못했어요'));
+}
+
+/* ---------- 키 없음 안내 ---------- */
+function showKeyCard(){
+  if(document.getElementById('key-card')) return;
+  const w=el('div','row ai'); const box=el('div','ho'); box.id='key-card';
+  box.innerHTML=
+    '<div class="ho-t"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M17 6l2 2M15 8l2 2"/></svg>AI 키가 아직 없어요</div>'+
+    '<div class="m">일을 시키려면 Gemini API 키가 필요합니다. 설정에서 한 번만 넣어 주세요.</div>'+
+    '<div class="m dim">키는 맥 안 ~/agent/secrets/gemini.key 에만 저장되고 채팅에는 남지 않아요.</div>';
+  const btn=el('button','btn primary','설정 열기');
+  btn.onclick=()=>{go('set');};
+  box.appendChild(btn); w.appendChild(box); log.appendChild(w);
+}
+
+/* ---------- 카드 정리 ---------- */
+function clearCards(){
+  document.querySelectorAll('.ho').forEach(n=>{
+    const row=n.closest('.row'); if(row) row.remove(); else n.remove();
+  });
+  document.querySelectorAll('.row').forEach(r=>{
+    if(!r.textContent.trim()) r.remove();
+  });
+}
+
+/* ---------- 로그인 정보 입력 ---------- */
+const SERVICE_NAME={coupang:'쿠팡',naver:'네이버',youtube:'유튜브',daum:'다음',
+  instagram:'인스타그램',gmail:'지메일',google:'구글',kakao:'카카오',nate:'네이트'};
+const MAIL_SVC=new Set(['naver','gmail','daum','kakao','nate']);
+const API_SVC=new Set(['naverapi']);
+function svcName(s){ return SERVICE_NAME[(s||'').toLowerCase()] || s || '이 사이트'; }
+function showCred(service, reason, url){
+  if(document.getElementById('cred-card')) return;
+  const isMail=MAIL_SVC.has((service||'').toLowerCase());
+  const isApi=API_SVC.has((service||'').toLowerCase());
+  setStat('wait','입력 필요');
+  parkProgress('로그인을 기다리는 중');
+  const w=el('div','row ai'); const box=el('div','ho'); box.id='cred-card';
+  const host=(()=>{ try{ return url? new URL(url).hostname.replace(/^www\./,'') : ''; }catch(e){ return ''; } })();
+  box.innerHTML=
+    '<div class="ho-t"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'+esc(svcName(service))+(isApi?' 키 등록':(isMail?' 연결':' 로그인이 필요해요'))+'</div>'+
+    '<div class="m">'+(reason?esc(reason)+'<br><br>':'')+(isApi?'한 번만 넣어 두면 앞으로는 상품 검색·가격 비교를 맥클이 알아서 합니다.':(isMail?'한 번만 넣어 두면 앞으로는 메일 확인·검색을 맥클이 알아서 합니다.':'한 번만 넣어 두면 앞으로는 맥클이 알아서 로그인합니다.'))+'</div>'+
+    (host?'<div class="m dim">'+esc(host)+'</div>':'')+
+    '<div class="m dim">맥의 키체인에 암호화되어 저장되고, 채팅 기록이나 서버 파일에는 남지 않아요.</div>'+
+    (isApi?'<div class="m" style="background:rgba(255,190,60,.12);border-radius:10px;padding:8px 10px">API 키는 각 서비스 개발자센터에서 발급받아 넣어 주세요.</div>':(isMail?'<div class="m" style="background:rgba(255,190,60,.12);border-radius:10px;padding:8px 10px">메일은 <b>앱 비밀번호</b>가 필요해요. 네이버는 [메일 → 환경설정 → POP3/IMAP 설정]에서 IMAP 을 켜고 앱 비밀번호를 만들고, 지메일은 2단계 인증 후 앱 비밀번호를 만듭니다.</div>':''));
+  const u=document.createElement('input'); u.type='text'; u.placeholder=isApi?'Client ID':(isMail?'메일 주소 (예: abc@naver.com)':'아이디 또는 이메일'); u.autocomplete='off';
+  const p=document.createElement('input'); p.type='password'; p.placeholder=isApi?'Client Secret':(isMail?'앱 비밀번호':'비밀번호'); p.autocomplete='new-password';
+  const btn=el('button','btn primary',isApi?'키체인에 저장':(isMail?'키체인에 저장하고 연결':'키체인에 저장하고 로그인'));
+  btn.onclick=()=>{
+    if(!p.value){toast('비밀번호를 넣어 주세요');return;}
+    btn.disabled=true; btn.textContent='저장 중…';
+    fetch('/api/cred',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({service:service,username:u.value,password:p.value})})
+      .then(r=>r.json()).then(j=>{
+        p.value='';
+        if(j.ok){
+          clearCards();
+          bubble('sys', svcName(service)+' 정보를 키체인에 저장했어요.'+(j.next_cred?' 이어서 '+svcName(j.next_cred.service)+' 도 연결할게요.':' 이어서 진행합니다.'));
+          if(j.next_cred){ setTimeout(()=>showCred(j.next_cred.service, j.next_cred.reason, ''), 400); }
+          const rid=(j.resumed&&j.resumed.length)?j.resumed[0]:null;
+          setTimeout(()=>{ if(rid) attachJob(rid); else loadHistory(); }, 600);
+        }
+        else{box.querySelector('.ho-t').textContent='저장 실패';btn.disabled=false;btn.textContent='다시 시도';}
+      });
+  };
+  const skip=el('button','btn ghost','나중에');
+  skip.style.marginTop='8px';
+  skip.onclick=()=>{
+    fetch('/api/cred/skip',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({service})}).catch(()=>{});
+    clearCards(); setStat('','준비됨');
+    bubble('sys', svcName(service)+' 로그인은 나중에 하기로 했어요. 다시 시키면 그때 물어볼게요.');
+  };
+  box.appendChild(u); box.appendChild(p); box.appendChild(btn); box.appendChild(skip);
+  w.appendChild(box); log.appendChild(w);
+  setTimeout(()=>{box.scrollIntoView({block:'center',behavior:'smooth'});u.focus();},120);
+}
+
+/* ---------- 사람 개입 ---------- */
+/* 사람 차례가 되면 진행 카드를 '대기'로 접는다.
+   계속 도는 것처럼 보이면 사용자가 기다려야 하는 줄 안다. */
+function parkProgress(text){
+  document.querySelectorAll('.steps').forEach(n=>{
+    if(n.classList.contains('done')) return;
+    n.classList.add('done');
+    const sp=n.querySelector('.spin'); if(sp) sp.remove();
+    const sm=n.querySelector('summary');
+    if(sm && sm.lastChild) sm.lastChild.textContent=text||'사람 차례를 기다리는 중';
+    const d=n.querySelector('details'); if(d) d.open=false;
+  });
+  document.querySelectorAll('img.shot').forEach(n=>{ if(n.parentElement) n.parentElement.remove(); });
+  busy=false; curJob=null; sendBtn.disabled=false;
+}
+
+function showHandoff(h){
+  if(document.getElementById('ho-card')) return;
+  setStat('wait','사람 필요');
+  parkProgress('사람 차례를 기다리는 중');
+  const w=el('div','row ai'); const box=el('div','ho'); box.id='ho-card';
+  box.innerHTML=
+    '<div class="ho-t"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>사람이 필요해요</div>'+
+    '<div class="m">'+esc(h.reason||'')+'</div>'+
+    '<div class="m dim">아래 화면을 그대로 눌러서 로그인·인증을 마쳐 주세요. 끝나면 「다 했어요」를 누르면 이어서 합니다.</div>'+
+    '<div class="ho-live" id="ho-live">'+
+      '<img id="ho-img" src="/shot.png?t='+Date.now()+'" alt="맥클 화면">'+
+      '<div class="ho-cur" id="ho-cur"></div>'+
+    '</div>'+
+    '<div class="ho-bar">'+
+      '<button class="btn primary" id="ho-fill">내 정보로 채우기</button>'+
+      '<button class="btn ghost" id="ho-request">인증 요청</button>'+
+      '<button class="btn ghost" id="ho-kakao">카카오톡</button>'+
+    '</div>'+
+    '<div class="ho-bar">'+
+      '<input id="ho-url" placeholder="주소로 바로 가기 (예: work24.go.kr)" autocomplete="off">'+
+      '<button class="btn ghost" id="ho-go">이동</button>'+
+      '<button class="btn ghost" id="ho-enter">Enter</button>'+
+      '<button class="btn ghost" id="ho-back">뒤로</button>'+
+    '</div>';
+  const btn=el('button','btn primary','다 했어요, 이어서 진행');
+  btn.onclick=()=>{btn.disabled=true;btn.textContent='이어서 진행 중…';
+    stopLive();
+    fetch('/done',{method:'POST'}).then(r=>r.json()).then(j=>{
+      clearCards();
+      bubble('sys','이어서 진행합니다.');
+      const rid=(j.resumed&&j.resumed.length)?j.resumed[0]:null;
+      setTimeout(()=>{ if(rid) attachJob(rid); else loadHistory(); }, 600);
+    });};
+  box.appendChild(btn); w.appendChild(box); log.appendChild(w); scrollDown();
+  startLive(box);
+}
+
+/* ---------- 사람 차례: 화면을 직접 눌러 조작 ---------- */
+let hoTimer=null;
+function stopLive(){ if(hoTimer){clearInterval(hoTimer);hoTimer=null;} }
+
+async function interact(payload){
+  try{
+    const r=await fetch('/api/interact',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)});
+    if(!r.ok) return false;
+    return true;
+  }catch(e){ return false; }
+}
+
+function showIdentityForm(){
+  if(document.getElementById('id-card')) return;
+  const w=el('div','row ai'); const box=el('div','ho'); box.id='id-card';
+  box.innerHTML=
+    '<div class="ho-t">본인 정보 한 번만 넣기</div>'+
+    '<div class="m dim">간편인증 화면을 자동으로 채우는 데 씁니다. 이 맥에만 저장되고 채팅에는 남지 않아요.</div>'+
+    '<div class="ho-bar"><input id="id-name" placeholder="이름"></div>'+
+    '<div class="ho-bar"><input id="id-birth" placeholder="생년월일 8자리 (19900101)"></div>'+
+    '<div class="ho-bar"><input id="id-phone" placeholder="휴대폰 번호 (01012345678)"></div>'+
+    '<div class="ho-bar"><button class="btn primary" id="id-save">저장</button></div>';
+  w.appendChild(box); log.appendChild(w); scrollDown();
+  document.getElementById('id-save').onclick=async ()=>{
+    const b=document.getElementById('id-birth').value.trim();
+    const p=document.getElementById('id-phone').value.trim();
+    const n=document.getElementById('id-name').value.trim();
+    if(!n||!b||!p){ alert('세 칸을 다 넣어 주세요'); return; }
+    const r=await fetch('/api/identity',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:n,birth:b,phone:p})});
+    const j=await r.json();
+    if(j.ok){ box.closest('.row').remove(); bubble('sys','본인 정보를 저장했어요. 이제 「내 정보로 채우기」가 됩니다.'); }
+    else alert('저장하지 못했어요');
+  };
+}
+
+function startLive(box){
+  const img=document.getElementById('ho-img');
+  const cur=document.getElementById('ho-cur');
+  if(!img) return;
+  let meta={w:null,h:null};
+  const refresh=async()=>{
+    try{
+      const r=await fetch('/api/shotmeta'); meta=await r.json();
+      if(meta&&meta.url) cur.textContent=meta.url;
+      const nx=new Image(); nx.onload=()=>{ img.src=nx.src; }; nx.src='/shot.png?t='+Date.now();
+    }catch(e){}
+  };
+  refresh();
+  stopLive(); hoTimer=setInterval(refresh,2000);
+
+  // 그림을 누르면 그 좌표의 크롬을 누른다(그림 크기 → 실제 화면 크기로 환산)
+  img.style.cursor='pointer';
+  img.addEventListener('click', async (ev)=>{
+    const rect=img.getBoundingClientRect();
+    const w=meta.w||img.naturalWidth, h=meta.h||img.naturalHeight;
+    const x=(ev.clientX-rect.left)/rect.width*w;
+    const y=(ev.clientY-rect.top)/rect.height*h;
+    img.style.opacity='.6';
+    await interact({kind:'click',x:Math.round(x),y:Math.round(y)});
+    setTimeout(()=>{img.style.opacity='1';refresh();},350);
+  });
+  document.getElementById('ho-go').onclick=async ()=>{
+    const u=document.getElementById('ho-url').value.trim();
+    if(!u) return;
+    await interact({kind:'goto',url:u});
+    setTimeout(refresh,600);
+  };
+  document.getElementById('ho-enter').onclick=async ()=>{
+    await interact({kind:'key',key:'Enter'}); setTimeout(refresh,400);
+  };
+  document.getElementById('ho-back').onclick=async ()=>{
+    await interact({kind:'key',key:'Alt+Left'}); setTimeout(refresh,500);
+  };
+  document.getElementById('ho-url').addEventListener('keydown',(e)=>{
+    if(e.key==='Enter'){e.preventDefault();document.getElementById('ho-go').click();}
+  });
+  // 본인인증 자동 입력: 이름·생년월일·휴대폰·전체동의
+  const fillBtn=document.getElementById('ho-fill');
+  fillBtn.onclick=async ()=>{
+    fillBtn.disabled=true; const old=fillBtn.textContent; fillBtn.textContent='채우는 중…';
+    try{
+      const r=await fetch('/api/autofill',{method:'POST'});
+      const j=await r.json();
+      if(j.ok){
+        const got=(j.result&&j.result.filled)||[];
+        fillBtn.textContent = got.length ? ('채움: '+got.join(', ')) : '채울 칸을 못 찾았어요';
+      } else if(j.error==='no_identity'){
+        fillBtn.textContent='정보를 먼저 넣어 주세요';
+        showIdentityForm();
+      } else {
+        fillBtn.textContent='못 채웠어요';
+      }
+    }catch(e){ fillBtn.textContent='못 채웠어요'; }
+    setTimeout(()=>{fillBtn.disabled=false;fillBtn.textContent=old;refresh();},2200);
+  };
+  // 인증 요청 / 카카오톡: 채우기 → 수단 선택 → 다시 채우기 → 요청 을 한 번에
+  const verify=async (method, btn)=>{
+    const old=btn.textContent; btn.disabled=true; btn.textContent='하는 중…';
+    try{
+      const r=await fetch('/api/verify',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({method:method||'',request:true})});
+      const j=await r.json();
+      if(j.ok){
+        const log=(j.result&&j.result.log)||[];
+        const done=log.some(x=>x.indexOf('요청 완료')>=0);
+        btn.textContent = done ? '요청 보냄' : '요청 못 누름';
+        if(!done) console.log('verify log', log);
+      } else if(j.error==='no_identity'){ btn.textContent='정보 먼저'; showIdentityForm(); }
+      else btn.textContent='안 됨';
+    }catch(e){ btn.textContent='안 됨'; }
+    setTimeout(()=>{btn.disabled=false;btn.textContent=old;refresh();},2500);
+  };
+  document.getElementById('ho-request').onclick=(e)=>verify('', e.currentTarget);
+  document.getElementById('ho-kakao').onclick=(e)=>verify('카카오톡', e.currentTarget);
+}
+
+/* ---------- 보내기 ---------- */
+/* ---------- 사진·파일 첨부 ---------- */
+let pendingFiles=[];
+const fileEl=document.getElementById('file');
+const attachList=document.getElementById('attachlist');
+document.getElementById('attach').onclick=()=>fileEl.click();
+fileEl.onchange=()=>{
+  for(const f of fileEl.files) pendingFiles.push(f);
+  fileEl.value='';
+  renderAttach();
+};
+
+/* ---------- 붙여넣기(클립보드)로 첨부 ----------
+   스크린샷을 복사한 뒤 입력창에서 Ctrl/⌘+V 하면 바로 첨부된다.
+   파일 탐색기에서 복사한 파일은 clipboardData.files 로 들어오고,
+   캡처 도구가 이미지로 넣은 것은 items 의 image/* 로 들어온다. */
+const PASTE_MAX = 25*1024*1024;
+function stampName(){
+  const d=new Date(), p=x=>String(x).padStart(2,'0');
+  return '붙여넣기-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds());
+}
+function addPastedFiles(list){
+  let added=0, tooBig=0;
+  for(const f of list){
+    if(!f) continue;
+    if(f.size>PASTE_MAX){ tooBig++; continue; }
+    let file=f;
+    if(!file.name || file.name==='image.png' || file.name==='blob'){
+      const ext=(file.type&&file.type.split('/')[1])||'png';
+      file=new File([file], stampName()+'.'+ext.replace('jpeg','jpg'), {type:file.type||'image/png'});
+    }
+    pendingFiles.push(file); added++;
+  }
+  if(added) renderAttach();
+  if(tooBig) toast(tooBig+'개는 25MB 를 넘어 빠졌어요');
+  return added;
+}
+function handlePaste(e){
+  const cd=e.clipboardData;
+  if(!cd) return;
+  const files=[];
+  if(cd.files && cd.files.length){
+    for(const f of cd.files) files.push(f);
+  } else if(cd.items){
+    for(const it of cd.items){
+      if(it.kind==='file'){ const f=it.getAsFile(); if(f) files.push(f); }
+    }
+  }
+  if(!files.length) return;
+  e.preventDefault();
+  addPastedFiles(files);
+}
+goalEl.addEventListener('paste', handlePaste);
+document.addEventListener('paste', (e)=>{
+  const t=e.target;
+  if(t===goalEl) return;
+  if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA' || t.isContentEditable)) return;
+  handlePaste(e);
+});
+
+function fmtSize(n){
+  if(n<1024) return n+'B';
+  if(n<1024*1024) return (n/1024).toFixed(0)+'KB';
+  return (n/1024/1024).toFixed(1)+'MB';
+}
+function renderAttach(){
+  attachList.innerHTML='';
+  if(!pendingFiles.length){ attachList.setAttribute('hidden',''); return; }
+  attachList.removeAttribute('hidden');
+  pendingFiles.forEach((f,i)=>{
+    const d=document.createElement('div'); d.className='afile';
+    if(f.type&&f.type.startsWith('image/')){
+      const im=document.createElement('img');
+      im.src=URL.createObjectURL(f);
+      d.appendChild(im);
+    }
+    const nm=document.createElement('span'); nm.className='nm';
+    nm.textContent=f.name; d.appendChild(nm);
+    const sz=document.createElement('span'); sz.style.color='var(--ink-3)';
+    sz.textContent=fmtSize(f.size); d.appendChild(sz);
+    const x=document.createElement('button'); x.textContent='×'; x.setAttribute('aria-label','빼기');
+    x.onclick=()=>{pendingFiles.splice(i,1);renderAttach();};
+    d.appendChild(x);
+    attachList.appendChild(d);
+  });
+}
+async function uploadFiles(files){
+  const fd=new FormData();
+  files.forEach(f=>fd.append('files',f,f.name));
+  const r=await fetch('/api/upload',{method:'POST',body:fd});
+  if(!r.ok) throw new Error('upload '+r.status);
+  return await r.json();
+}
+
+function send(showText){
+  // 버튼 onclick 이 이벤트 객체를 넘기면 말풍선에 [object PointerEvent] 가 찍힌다
+  if(typeof showText!=='string') showText='';
+  const text=goalEl.value.trim();
+  const files=pendingFiles.slice();
+  if(!text&&!files.length) return;
+  document.querySelectorAll('.chip').forEach(n=>n.remove());
+  const empty=log.querySelector('.empty'); if(empty) empty.remove();
+  goalEl.value=''; goalEl.style.height='auto';
+  pendingFiles=[]; renderAttach();
+  lastUserText=text;
+  // 답장 대상은 보내기 전에 먼저 붙잡아 둔다(아래에서 칩을 지우기 때문)
+  const quoted=replyTo?('\n\n[답장 대상 · '+(replyTo.role==='user'?'내 말':'맥클의 앞선 답')+']\n'+replyTo.text):'';
+  const quoteShow=quoted?('\n↪ '+quoted.trim().split('\n').pop().slice(0,80)):'';
+  bubble('user',(showText||text)+(quoteShow||'')+(files.length?('\n📎 '+files.map(f=>f.name).join(', ')):''),Date.now()/1000);
+  if(replyTo) clearReplyTo();
+  // 사이드 채팅이 '새 대화'면 첫 메시지로 이름을 붙인다
+  if(curThread!=='main' && (curThreadTitle||'새 대화')==='새 대화' && text){
+    const auto=text.replace(/\s+/g,' ').slice(0,24);
+    fetch('/api/threads/rename',{method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({slug:curThread,title:auto})})
+     .then(()=>{ curThreadTitle=auto; renderThreadBar(); }).catch(()=>{});
+  }
+  const start=(paths)=>{
+    // 화면에 보인 그대로를 shown 으로 함께 보낸다(새로고침해도 지시문이 드러나지 않게)
+    const body={goal:(text||'이 첨부를 읽고 무엇인지 알려줘')+quoted, thread:curThread,
+      shown:(showText||text)+(quoteShow||'')};
+    if(paths&&paths.length) body.files=JSON.stringify(paths);
+    fetch('/task',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams(body)})
+     .then(r=>r.json()).then(j=>{
+       if(!j.id){ bubble('sys','작업을 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.'); return; }
+       if(j.queued || busy){ toast('지금 하던 일이 끝나면 이어서 할게요'); }
+       else { attachJob(j.id); }
+     }).catch(()=>{
+       bubble('sys','맥클에 닿지 못했어요. 연결을 확인하고 다시 보내 주세요.');
+       setStat('','준비됨');
+     });
+  };
+  if(!files.length){ start(null); return; }
+  setStat('run','올리는 중');
+  uploadFiles(files).then(j=>{ setStat('','준비됨'); start(j.paths||[]); })
+    .catch(()=>{ setStat('','준비됨');
+      bubble('sys','파일을 올리지 못했어요. 크기를 줄이거나 다시 보내 주세요.'); });
+}
+sendBtn.onclick=()=>send();
+goalEl.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();} });
+goalEl.addEventListener('input',()=>{goalEl.style.height='auto';
+  goalEl.style.height=Math.min(goalEl.scrollHeight,132)+'px';});
+goalEl.addEventListener('focus',()=>{setTimeout(()=>scrollDown(true),320);});
+// 모바일에서 키보드가 올라오면 화면이 줄어든다 — 그때 마지막 대화를 유지
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',()=>{setTimeout(()=>scrollDown(),200);});
+}
+
+/* ---------- 대화 검색 ---------- */
+const searchBar=document.getElementById('searchbar');
+const qEl=document.getElementById('q');
+const qCount=document.getElementById('qcount');
+let qText='';
+function applySearch(){
+  const q=qText.trim().toLowerCase();
+  let shown=0, total=0;
+  log.querySelectorAll('.row').forEach(r=>{
+    // 진행 카드·화면 캡처 줄은 검색 대상이 아니다
+    if(r.querySelector('.steps')){ return; }
+    total++;
+    const hit = !q || (r.innerText||'').toLowerCase().includes(q);
+    r.classList.toggle('hide', !hit);
+    if(hit) shown++;
+  });
+  qCount.textContent = q ? (shown+'개') : '';
+}
+/* ---------- 새로고침 ---------- */
+/* 홈화면 앱(standalone)에는 브라우저 새로고침이 없다.
+   현재 탭만 다시 불러오고, 대화면에서는 기록을 다시 받아 그린다. */
+const reloadBtn=document.getElementById('reload-btn');
+/* 페이지 전체를 다시 불러온다.
+   서버에서 화면을 고쳤을 때(업데이트) 홈화면 앱에는 브라우저 새로고침이 없어서
+   이 단추가 유일한 길이다. 기록만 다시 받는 것으로는 새 화면이 안 나온다. */
+reloadBtn.onclick=()=>{
+  reloadBtn.classList.remove('spin'); void reloadBtn.offsetWidth; reloadBtn.classList.add('spin');
+  try{ sessionStorage.setItem('maccle.tab', curTab||'chat'); }catch(e){}
+  setTimeout(()=>{ location.reload(); }, 120);
+};
+/* 당겨서 새로고침(iOS 는 standalone 에서 기본으로 안 된다)
+   ★ 여기서 window.scrollY 만 보면 안 된다. 대화는 #log 안에서 스크롤되고
+   window 는 늘 0 이라, 지난 대화를 읽으려고 위로 올릴 때(손가락은 아래로)
+   그 동작이 '당겨서 새로고침'으로 잡혀 화면이 통째로 다시 불러와졌다.
+   실제로 스크롤되는 상자가 맨 위일 때만 무장한다. */
+function scrollerAt(){
+  const cv=document.getElementById('chatview');
+  const pv=document.getElementById('pageview');
+  if(cv && getComputedStyle(cv).display!=='none') return document.getElementById('log');
+  if(pv && getComputedStyle(pv).display!=='none') return pv;
+  return null;
+}
+function atVeryTop(){
+  const el=scrollerAt();
+  if(el) return el.scrollTop<=0;
+  return (window.scrollY||document.documentElement.scrollTop)<=0;
+}
+let pullY=null, pullT=0;
+document.addEventListener('touchstart',e=>{
+  pullY=null;
+  if(e.touches.length!==1) return;
+  if(!atVeryTop()) return;            // 스크롤된 상태면 당김 새로고침이 아니다
+  pullY=e.touches[0].clientY; pullT=Date.now();
+},{passive:true});
+document.addEventListener('touchend',e=>{
+  if(pullY==null) return;
+  const dy=(e.changedTouches[0]?e.changedTouches[0].clientY:pullY)-pullY;
+  const fast=Date.now()-pullT<900;
+  pullY=null;
+  // 끝나는 순간에도 맨 위여야 한다(중간에 스크롤됐으면 취소)
+  if(dy>90 && fast && atVeryTop()){ reloadBtn.click(); }
+},{passive:true});
+
+document.getElementById('search-btn').onclick=()=>{
+  const open=searchBar.hasAttribute('hidden');
+  if(open){
+    searchBar.removeAttribute('hidden');
+    go('chat');
+    qEl.focus();
+  } else {
+    searchBar.setAttribute('hidden','');
+    qText=''; qEl.value=''; applySearch();
+  }
+};
+document.getElementById('qclose').onclick=()=>{
+  searchBar.setAttribute('hidden',''); qText=''; qEl.value=''; applySearch();
+};
+qEl.addEventListener('input',()=>{ qText=qEl.value; applySearch(); });
+qEl.addEventListener('keydown',e=>{ if(e.key==='Escape'){ document.getElementById('qclose').click(); } });
+
+/* ---------- 탭 ---------- */
+function setNav(which){
+  document.querySelectorAll('#tabbar button').forEach(b=>b.classList.toggle('on',b.dataset.tab===which));
+}
+let curTab=(()=>{ try{ return sessionStorage.getItem('maccle.tab')||'chat'; }catch(e){ return 'chat'; } })();
+let curThread=(()=>{ try{ return sessionStorage.getItem('maccle.thread')||'main'; }catch(e){ return 'main'; } })();
+let curThreadTitle='기본 채팅';
+function renderThreadBar(){
+  const t=document.getElementById('chat-thread');
+  if(!t) return;
+  if(curThread==='main'){ t.hidden=true; t.innerHTML=''; return; }
+  t.hidden=false;
+  t.innerHTML='<span class="dot"></span><b>'+esc(curThreadTitle||'사이드 채팅')+'</b>'+
+    '<button id="thread-exit">기본 채팅으로</button>';
+  document.getElementById('thread-exit').onclick=()=>{ setThread('main','기본 채팅'); };
+}
+function setThread(slug,title){
+  curThread=slug||'main';
+  curThreadTitle=title||'기본 채팅';
+  try{ sessionStorage.setItem('maccle.thread',curThread); }catch(e){}
+  renderThreadBar();
+  if(curTab==='chat' && document.getElementById('log')) loadHistory();
+}
+let savedLogTop=null;
+function go(which, opts){
+  const toBottom=!!(opts&&opts.bottom);
+  // 대화를 숨겼다 다시 보이면 브라우저가 스크롤 위치를 0으로 되돌린다.
+  // 떠나기 전 위치를 기억해 두었다가 그대로 돌려놓는다.
+  if(which!=='chat' && curTab==='chat' && log) savedLogTop=log.scrollTop;
+  // 다른 탭에서 새로 생긴 항목으로 갈 때는 옛 위치를 되돌리면 엉뚱한 곳에 선다.
+  if(toBottom) savedLogTop=null;
+  curTab=which;
+  setNav(which);
+  // 다른 탭으로 가면 검색줄은 접는다(대화에만 있는 기능)
+  if(which!=='chat' && searchBar && !searchBar.hasAttribute('hidden')){
+    searchBar.setAttribute('hidden',''); qText=''; qEl.value=''; applySearch();
+  }
+  if(which==='chat'){
+    chatview.style.display='flex'; pageview.classList.remove('on');
+    // 스레드가 바뀌었을 수 있으니 띠도 다시 그린다
+    renderThreadBar();
+    const keep = savedLogTop;
+    savedLogTop = null;
+    loadHistory().then(()=>{
+      if(toBottom){
+        // 방금 특정 카드에 초점을 맞췄으면 바닥으로 끌어내리지 않는다
+        const justFocused=Date.now()-lastFocusTs<600;
+        if(!justFocused){
+          jumpScroll(log.scrollHeight);
+          setTimeout(()=>{ if(Date.now()-lastFocusTs>=600) jumpScroll(log.scrollHeight); },120);
+        }
+      }
+      else if(keep!=null) jumpScroll(keep);
+    });
+    return;
+  }
+  chatview.style.display='none'; pageview.classList.add('on'); pageview.scrollTop=0;
+  if(which==='lib') loadLib();
+  else if(which==='mem') loadMem();
+  else if(which==='idea') loadIdeas();
+  else if(which==='app') loadApps();
+  else if(which==='goal') loadGoals();
+  else if(which==='sch') loadSched();
+  else loadSettings();
+}
+document.querySelectorAll('#tabbar button').forEach(b=>b.onclick=()=>go(b.dataset.tab));
+
+/* ---------- 보관함 ---------- */
+function fmtDate(ts){
+  const d=new Date((ts||0)*1000);
+  const p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'.'+p(d.getMonth()+1)+'.'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+}
+function fmtBytes(n){
+  if(!n) return '';
+  if(n<1024) return n+'B';
+  if(n<1024*1024) return (n/1024).toFixed(0)+'KB';
+  return (n/1024/1024).toFixed(1)+'MB';
+}
+function loadLib(){
+  pageview.innerHTML='<h2 class="page-h">보관함</h2>'+
+    '<p class="page-sub">제가 만들어 드린 파일이에요. 누르면 바로 열립니다.</p>'+
+    '<div id="libbox" class="empty">불러오는 중…</div>';
+  fetch('/api/library').then(r=>r.json()).then(d=>{
+    const box=document.getElementById('libbox');
+    const items=(d.items||[]);
+    if(!items.length){
+      box.className='empty';
+      box.innerHTML='아직 만든 파일이 없어요.<br>대화에서 "보고서 만들어 줘", "포스터 그려 줘" 하시면 여기에 쌓입니다.';
+      return;
+    }
+    box.className=''; box.innerHTML='';
+    const grid=document.createElement('div'); grid.className='libgrid';
+    for(const it of items){
+      const a=document.createElement('a');
+      a.className='libitem'; a.href='/out/'+encodeURIComponent(it.name);
+      a.target='_blank'; a.rel='noopener';
+      const ext=(it.ext||'').toLowerCase();
+      const isImg=['png','jpg','jpeg','gif','webp'].includes(ext);
+      a.innerHTML='<div class="li-thumb">'+
+        (isImg? '<img src="/out/'+encodeURIComponent(it.name)+'" loading="lazy" alt="">'
+              : '<span class="li-ico">'+fileIcon(ext)+'</span>')+
+        '</div>'+
+        '<div class="li-name">'+esc(it.name.replace(/_[0-9]{4}-[0-9]{6}\.[a-z0-9]+$/i,''))+'</div>'+
+        '<div class="li-meta">'+esc((ext||'file').toUpperCase())+' · '+fmtBytes(it.size)+
+        ' · '+fmtDate(it.ts)+'</div>';
+      grid.appendChild(a);
+    }
+    box.appendChild(grid);
+  }).catch(e=>{
+    document.getElementById('libbox').innerHTML='목록을 불러오지 못했어요.';
+  });
+}
+
+/* ---------- 오늘 맡겨 볼 일 ---------- */
+let ideaCat='전체';
+let ideaPoll=null, IDEA_GEN=false;
+function syncIdeaBtn(){
+  const rf=document.querySelector('.idea-refresh');
+  if(!rf) return;
+  rf.classList.toggle('busy',IDEA_GEN);
+  const sp=rf.querySelector('span');
+  if(sp) sp.textContent=IDEA_GEN?'새 제안 만드는 중…':'새 제안 만들기';
+}
+function loadIdeas(refresh){
+  if(!refresh && !pageview.querySelector('.idea')){
+    pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+      '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
+      '<div class="empty">불러오는 중…</div>';
+  }
+  fetch('/api/ideas'+(refresh?'?refresh=1':''))
+    .then(r=>r.json()).then(d=>{
+      // 새 목록을 뒤에서 만드는 중이면 지금 목록을 그대로 보여 주고 다시 묻는다.
+      IDEA_GEN=!!d.generating;
+      if(d.generating){
+        if(!ideaPoll) ideaPoll=setTimeout(()=>{ ideaPoll=null; loadIdeas(false); },5000);
+      }else if(ideaPoll){ clearTimeout(ideaPoll); ideaPoll=null; }
+      const all=d.ideas||[];
+      if(!all.length && d.generating){
+        pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+          '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
+          '<div class="empty">지금 제안을 만들고 있어요. 1~2분쯤 걸릴 수 있어요.'+
+          '<div class="chips"><button class="chip" onclick="loadIdeas(false)">다시 확인</button></div></div>';
+        return;
+      }
+      if(!all.length){
+        pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+          '<div class="empty">아직 준비된 제안이 없어요.'+
+          '<div class="chips"><button class="chip" onclick="loadIdeas(true)">새로 만들기</button></div></div>';
+        return;
+      }
+      const cats=['전체'].concat(d.categories||[]);
+      let host='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+        '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
+        '<div class="ideacats">';
+      cats.forEach(c=>{
+        const n=(c==='전체'?all.length:all.filter(x=>x.category===c).length);
+        host+='<button data-c="'+esc(c)+'" class="'+(c===ideaCat?'on':'')+'">'+esc(c)+
+              (n?' <span style="opacity:.55">'+n+'</span>':'')+'</button>';
+      });
+      host+='</div><div id="idealist"></div>'+
+        '<button class="idea-refresh" onclick="loadIdeas(true)">'+
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>'+
+        '<span>새 제안 만들기</span></button>';
+      pageview.innerHTML=host;
+      syncIdeaBtn();
+      pageview.querySelectorAll('.ideacats button').forEach(b=>{
+        b.onclick=()=>{ideaCat=b.dataset.c;
+          pageview.querySelectorAll('.ideacats button').forEach(x=>x.classList.toggle('on',x===b));
+          renderIdeas(all);};
+      });
+      renderIdeas(all);
+    }).catch(()=>{
+      pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+        '<div class="empty">맥클에 닿지 못했어요.</div>';
+    });
+}
+function renderIdeas(all){
+  const host=document.getElementById('idealist');
+  if(!host) return;
+  let list=(ideaCat==='전체')?all.slice():all.filter(x=>x.category===ideaCat);
+  if(!list.length) list=all.slice();
+  host.innerHTML='';
+  if(!list.length){
+    host.innerHTML='<div class="empty">이 갈래엔 지금 준비된 게 없어요.</div>'; return;
+  }
+  list.forEach(it=>{
+    const d=el('div','idea');
+    d.innerHTML='<span class="idea-tag">'+esc(it.category||'추천')+'</span>'+
+      '<div class="idea-t">'+esc(it.title)+'</div>'+
+      '<div class="idea-b">'+esc(it.body||'')+'</div>';
+    const row=el('div','idea-row');
+    const go=el('button','btn primary','이 일 맡기기');
+    go.onclick=()=>takeIdea(it,go);
+    const del=el('button','idea-del');
+    del.setAttribute('aria-label','이 제안 지우기');
+    del.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 7h14M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M7 7l.8 12.1A1.9 1.9 0 0 0 9.7 21h4.6a1.9 1.9 0 0 0 1.9-1.9L17 7"/></svg>';
+    del.onclick=()=>{
+      fetch('/api/ideas/dismiss',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({id:it.id})})
+      .then(r=>r.json()).then(j=>{
+        const i=all.findIndex(x=>x.id===it.id); if(i>=0) all.splice(i,1);
+        renderIdeas(all); toast('이 제안은 다시 만들지 않을게요');
+      }).catch(()=>toast('지우지 못했어요'));
+    };
+    row.appendChild(go); row.appendChild(del);
+    d.appendChild(row);
+    host.appendChild(d);
+  });
+}
+function takeIdea(it,btn){
+  btn.disabled=true; btn.textContent='맡기는 중…';
+  fetch('/task',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({goal:it.request, shown:it.request})})
+   .then(r=>r.json()).then(j=>{
+     if(!j.id){ btn.disabled=false; btn.textContent='이 일 맡기기'; toast('시작하지 못했어요'); return; }
+     // 맡긴 그 말풍선이 화면에 보이는 자리로 간다(옛 위치 복원 금지)
+     go('chat',{bottom:true});
+     const ub=bubble('user',it.request,Date.now()/1000);
+     try{ const lr=log.getBoundingClientRect(), ur=ub.getBoundingClientRect();
+       jumpScroll(Math.max(0, log.scrollTop + (ur.top - lr.top) - 8)); }catch(e){}
+     if(j.queued) toast('지금 하던 일이 끝나면 이어서 할게요');
+     else attachJob(j.id);
+   }).catch(()=>{ btn.disabled=false; btn.textContent='이 일 맡기기';
+     toast('맥클에 닿지 못했어요'); });
+}
+
+/* ---------- 미니앱 ---------- */
+function loadApps(){
+  pageview.innerHTML=
+    '<h2 class="page-h">앱</h2>'+
+    '<p class="page-sub">말로 시키면 작은 앱을 만들어 드려요. 넣은 기록은 앱을 다시 열어도 남습니다.</p>'+
+    '<div class="apphero">'+
+      '<textarea id="appreq" placeholder="예: 매일 쓰는 식단 기록장 만들어 줘. 끼니·메뉴·칼로리 적고 하루 합계 보이게."></textarea>'+
+      '<button class="btn primary" id="appmake">앱 만들기</button>'+
+      '<div class="apphint">만드는 데 30초쯤 걸려요. 다 되면 아래 목록에 생깁니다.</div>'+
+    '</div>'+
+    '<div id="applist"><div class="card-m dim">불러오는 중…</div></div>';
+  const btn=document.getElementById('appmake');
+  const req=document.getElementById('appreq');
+  btn.onclick=()=>makeApp(btn,req);
+  loadAppList();
+}
+function loadAppList(){
+  const host=document.getElementById('applist');
+  if(!host) return;
+  fetch('/api/apps').then(r=>r.json()).then(d=>{
+    const apps=d.apps||[];
+    if(!apps.length){
+      host.innerHTML='<div class="empty">아직 만든 앱이 없어요.<br>위에 무엇을 하고 싶은지 적어 보세요.</div>';
+      return;
+    }
+    host.innerHTML='<div class="appgrid"></div>';
+    const grid=host.querySelector('.appgrid');
+    apps.forEach(a=>{
+      const card=el('a','appcard');
+      card.href='javascript:void(0)';
+      card.innerHTML='<div class="appico">'+esc(a.icon||'🧩')+'</div>'+
+        '<div class="appmeta"><div class="appname">'+esc(a.title||a.slug)+'</div>'+
+        '<div class="appdesc">'+esc(a.desc||'')+'</div></div>';
+      const del=el('button','appdel');
+      del.setAttribute('aria-label','이 앱 지우기');
+      del.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 7h14M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M7 7l.8 12.1A1.9 1.9 0 0 0 9.7 21h4.6a1.9 1.9 0 0 0 1.9-1.9L17 7"/></svg>';
+      del.onclick=(e)=>{e.preventDefault();e.stopPropagation();
+        if(!confirm('「'+(a.title||a.slug)+'」 앱과 그 안의 기록을 지울까요?')) return;
+        fetch('/api/apps/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+          body:new URLSearchParams({slug:a.slug})})
+        .then(r=>r.json()).then(j=>{ loadAppList(); toast('지웠어요'); })
+        .catch(()=>toast('지우지 못했어요'));
+      };
+      card.onclick=()=>openApp(a);
+      card.appendChild(del);
+      grid.appendChild(card);
+    });
+  }).catch(()=>{ if(host) host.innerHTML='<div class="empty">불러오지 못했어요.</div>'; });
+}
+function makeApp(btn,reqEl){
+  const req=(reqEl.value||'').trim();
+  if(!req){ toast('무엇을 하는 앱인지 적어 주세요'); reqEl.focus(); return; }
+  btn.disabled=true; btn.textContent='만드는 중…';
+  fetch('/api/apps',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({req})})
+   .then(r=>r.json()).then(j=>{
+     btn.disabled=false; btn.textContent='앱 만들기';
+     if(!j.ok){ toast(j.reason||'만들지 못했어요'); return; }
+     reqEl.value='';
+     toast('「'+(j.app.title||'앱')+'」 만들었어요');
+     loadAppList();
+   }).catch(()=>{ btn.disabled=false; btn.textContent='앱 만들기'; toast('맥클에 닿지 못했어요'); });
+}
+let appSlug=null;
+function openApp(a){
+  appSlug=a.slug;
+  document.getElementById('apptitle').textContent=a.title||a.slug;
+  const f=document.getElementById('appframe');
+  f.src='/app/'+encodeURIComponent(a.slug)+'?t='+Date.now();
+  document.getElementById('appview').classList.add('on');
+  try{ sessionStorage.setItem('maccle.app', a.slug); }catch(e){}
+}
+function closeApp(){
+  document.getElementById('appview').classList.remove('on');
+  document.getElementById('appframe').src='about:blank';
+  appSlug=null;
+  try{ sessionStorage.removeItem('maccle.app'); }catch(e){}
+}
+document.getElementById('appback').onclick=closeApp;
+document.getElementById('appreload').onclick=()=>{
+  const f=document.getElementById('appframe');
+  if(appSlug) f.src='/app/'+encodeURIComponent(appSlug)+'?t='+Date.now();
+};
+
+/* ---------- 기억 ---------- */
+let memSecs=[];       // [{title, items:[...]}] — 화면에서 고친 구조
+let memRaw='';        // 서버 원문(원문 편집용)
+function cleanMd(t){
+  // 화면에 보일 때는 **, `, - 같은 표시를 걷어낸다
+  let x=(t||'').replace(/\*\*([^*]+)\*\*/g,'<em>$1</em>').replace(/`([^`]+)`/g,'$1');
+  x=x.replace(/\[([^\]]+)\]\([^)]*\)/g,'$1');
+  return x;
+}
+function parseMem(text){
+  const secs=[]; let cur=null;
+  (text||'').split('\n').forEach(ln=>{
+    const t=ln.trim();
+    if(!t || t.startsWith('<!--')) return;
+    if(/^##\s+/.test(t)){ cur={title:t.replace(/^##\s+/,'').trim(),items:[]}; secs.push(cur); return; }
+    if(/^#\s+/.test(t)) return;                  // 문서 제목은 화면에 쓰지 않는다
+    if(/^[-*]\s+/.test(t)){
+      if(!cur){ cur={title:'기억',items:[]}; secs.push(cur); }
+      cur.items.push(t.replace(/^[-*]\s+/,'')); return;
+    }
+    if(!cur){ cur={title:'기억',items:[]}; secs.push(cur); }
+    cur.items.push(t);
+  });
+  return secs.filter(x=>x.items.length);
+}
+function memToText(){
+  const out=['# 기억',''];
+  memSecs.forEach(sec=>{
+    if(!sec.items.length) return;
+    out.push('## '+sec.title);
+    sec.items.forEach(i=>out.push('- '+i));
+    out.push('');
+  });
+  return out.join('\n').trim()+'\n';
+}
+function saveMemSecs(){
+  fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({memory:memToText()})}).then(()=>{ memRaw=memToText(); });
+}
+function renderMem(){
+  const host=document.getElementById('membody'); if(!host) return;
+  const total=memSecs.reduce((n,s)=>n+s.items.length,0);
+  const cnt=document.getElementById('memcount'); if(cnt) cnt.textContent=total+'개';
+  if(!total){ host.innerHTML='<div class="memempty">아직 기억한 것이 없어요. 아래에 직접 적어 두거나, 대화에서 알려 주세요.</div>'; return; }
+  host.innerHTML=memSecs.map((sec,si)=>{
+    if(!sec.items.length) return '';
+    return '<div class="memsec"><div class="memsec-h"><b>'+esc(sec.title)+'</b><span>'+sec.items.length+'</span></div>'+
+      sec.items.map((it,ii)=>
+        '<div class="memrow" data-s="'+si+'" data-i="'+ii+'">'+
+          '<div class="mt">'+cleanMd(it)+'</div>'+
+          '<div class="mx"><button onclick="editMem('+si+','+ii+',this)">고치기</button>'+
+          '<button class="del" onclick="delMem('+si+','+ii+')">지우기</button></div>'+
+        '</div>').join('')+'</div>';
+  }).join('');
+}
+function editMem(si,ii,btn){
+  const row=btn.closest('.memrow'); if(!row) return;
+  const cur=memSecs[si].items[ii];
+  row.classList.add('open');
+  row.innerHTML='<input class="mi" value="'+esc(cur).replace(/"/g,'&quot;')+'">'+
+    '<div class="mx"><button onclick="commitMem('+si+','+ii+',this)">저장</button>'+
+    '<button onclick="renderMem()">취소</button></div>';
+  const inp=row.querySelector('input.mi'); inp.focus();
+  inp.setSelectionRange(inp.value.length,inp.value.length);
+  inp.onkeydown=e=>{ if(e.key==='Enter') commitMem(si,ii,inp); if(e.key==='Escape') renderMem(); };
+}
+function commitMem(si,ii,el){
+  const v=(el.value||'').trim();
+  if(!v){ delMem(si,ii); return; }
+  memSecs[si].items[ii]=v;
+  saveMemSecs(); renderMem(); toast('기억을 고쳤어요');
+}
+function delMem(si,ii){
+  const it=memSecs[si].items[ii];
+  if(!confirm('이 기억을 지울까요?\n\n'+it)) return;
+  memSecs[si].items.splice(ii,1);
+  saveMemSecs(); renderMem(); toast('지웠어요');
+}
+function addMem(){
+  const el=document.getElementById('memadd'); if(!el) return;
+  const v=(el.value||'').trim(); if(!v){ toast('적어 주세요'); el.focus(); return; }
+  let sec=memSecs.find(s=>s.title==='직접 적어 둔 것');
+  if(!sec){ sec={title:'직접 적어 둔 것',items:[]}; memSecs.unshift(sec); }
+  sec.items.push(v);
+  el.value='';
+  saveMemSecs(); renderMem(); toast('기억에 넣었어요');
+}
+function memRow(si,ii,it){
+  const long=(it||'').length>110;
+  return '<div class="memrow" data-s="'+si+'" data-i="'+ii+'">'+
+    '<div class="mt"><div class="mtext'+(long?' clamp':'')+'">'+cleanMd(it)+'</div></div>'+
+    '<div class="mx"><button onclick="editMem('+si+','+ii+',this)">고치기</button>'+
+    '<button class="del" onclick="delMem('+si+','+ii+')">지우기</button></div>'+
+  '</div>';
+}
+function renderMem(){
+  const host=document.getElementById('membody'); if(!host) return;
+  const total=memSecs.reduce((n,s)=>n+s.items.length,0);
+  const cnt=document.getElementById('memcount'); if(cnt) cnt.textContent=total+'개';
+  if(!total){ host.innerHTML='<div class="memempty">아직 기억한 것이 없어요.<br>아래 칸에 직접 적어 두거나, 대화에서 알려 주세요.</div>'; return; }
+  host.innerHTML=memSecs.map((sec,si)=>{
+    if(!sec.items.length) return '';
+    return '<div class="memsec"><div class="memsec-h"><b>'+esc(sec.title)+'</b><span>'+sec.items.length+'</span></div>'+
+      sec.items.map((it,ii)=>memRow(si,ii,it)).join('')+'</div>';
+  }).join('');
+  // 긴 항목 펼치기 — 글 아래에 붙인다
+  host.querySelectorAll('.mtext.clamp').forEach((n)=>{
+    const b=document.createElement('button');
+    b.className='more'; b.textContent='더 보기';
+    b.onclick=(e)=>{ e.stopPropagation();
+      n.classList.remove('clamp'); b.remove(); };
+    n.after(b);
+  });
+}
+function editMem(si,ii,btn){
+  const row=btn.closest('.memrow'); if(!row) return;
+  const cur=memSecs[si].items[ii];
+  row.classList.add('open');
+  row.innerHTML='<input class="mi" value="'+esc(cur).replace(/"/g,'&quot;')+'">'+
+    '<div class="mx"><button onclick="commitMem('+si+','+ii+',this)">저장</button>'+
+    '<button onclick="renderMem()">취소</button></div>';
+  const inp=row.querySelector('input.mi'); inp.focus();
+  inp.setSelectionRange(inp.value.length,inp.value.length);
+  inp.onkeydown=e=>{ if(e.key==='Enter') commitMem(si,ii,inp); if(e.key==='Escape') renderMem(); };
+}
+function commitMem(si,ii,el){
+  const v=(el.value||'').trim();
+  if(!v){ delMem(si,ii); return; }
+  memSecs[si].items[ii]=v;
+  saveMemSecs(); renderMem(); toast('기억을 고쳤어요');
+}
+function delMem(si,ii){
+  const it=memSecs[si].items[ii];
+  if(!confirm('이 기억을 지울까요?\n\n'+it)) return;
+  memSecs[si].items.splice(ii,1);
+  saveMemSecs(); renderMem(); toast('지웠어요');
+}
+function addMem(){
+  const el=document.getElementById('memadd'); if(!el) return;
+  const v=(el.value||'').trim(); if(!v){ toast('적어 주세요'); el.focus(); return; }
+  let sec=memSecs.find(s=>s.title==='직접 적어 둔 것');
+  if(!sec){ sec={title:'직접 적어 둔 것',items:[]}; memSecs.unshift(sec); }
+  sec.items.push(v);
+  el.value='';
+  saveMemSecs(); renderMem(); toast('기억에 넣었어요');
+}
+/* 성격·말투 — 편집창 대신 읽기 좋은 카드로 보여 주고, 필요할 때만 연다 */
+let perEditing=false, perRaw='';
+function renderPersona(){
+  const host=document.getElementById('perbody'); if(!host) return;
+  if(perEditing){
+    host.innerHTML='<div class="field"><textarea id="per" style="min-height:150px;line-height:1.75">'+esc(perRaw)+'</textarea></div>'+
+      '<div class="per-edit"><button class="btn primary" onclick="savePerEdit()">저장</button>'+
+      '<button class="btn ghost" style="margin-left:8px" onclick="perEditing=false;renderPersona()">취소</button></div>'+
+      '<div class="per-hint">맥클이 어떤 사람인지, 어떻게 말하는지를 적어 두면 그대로 따라 합니다.</div>';
+    const t=document.getElementById('per'); if(t) t.focus();
+    return;
+  }
+  // 문단·소제목·목록으로 나눠 읽기 좋게 보여 준다(마크다운 기호는 걷어낸다)
+  const blocks=[]; let cur={type:'p',lines:[]};
+  const pushP=()=>{ if(cur.lines.length){ blocks.push(cur); } cur={type:'p',lines:[]}; };
+  (perRaw||'').split('\n').forEach(raw=>{
+    const t=raw.trim();
+    if(!t){ pushP(); cur={type:'p',lines:[]}; return; }
+    if(/^#{1,6}\s+/.test(t)){ pushP(); blocks.push({type:'h',text:t.replace(/^#{1,6}\s+/,'')}); cur={type:'p',lines:[]}; return; }
+    if(/^[-*]\s+/.test(t)){
+      if(cur.type!=='ul'){ pushP(); cur={type:'ul',lines:[]}; }
+      cur.lines.push(t.replace(/^[-*]\s+/,'')); return;
+    }
+    if(cur.type==='ul'){ pushP(); }
+    cur.lines.push(t);
+  });
+  pushP();
+  const html=blocks.map(b=>{
+    if(b.type==='h') return '<div class="per-h">'+esc(b.text)+'</div>';
+    if(b.type==='ul') return '<ul class="per-ul">'+b.lines.map(x=>'<li>'+cleanMd(x)+'</li>').join('')+'</ul>';
+    return '<p>'+cleanMd(b.lines.join(' '))+'</p>';
+  }).join('');
+  host.innerHTML='<div class="per-txt">'+(html||'<p class="per-hint">아직 적어 둔 성격이 없어요.</p>')+'</div>'+
+    '<div class="per-edit"><button class="btn ghost" onclick="perEditing=true;renderPersona()">고치기</button></div>';
+}
+function savePerEdit(){
+  const v=(document.getElementById('per')||{}).value||'';
+  fetch('/api/persona',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({persona:v})})
+    .then(()=>{ perRaw=v; perEditing=false; renderPersona(); toast('성격과 말투를 저장했어요'); });
+}
+function loadMem(){
+  fetch('/api/memory').then(r=>r.json()).then(d=>{
+    memRaw=d.memory||'';
+    memSecs=parseMem(memRaw);
+    perRaw=d.persona||'';
+    perEditing=false;
+    pageview.innerHTML=
+      '<h2 class="page-h">기억</h2>'+
+      '<p class="page-sub">맥클이 다음 대화에 참고하는 내용이에요. 항목을 눌러 바로 고치거나 지울 수 있어요.</p>'+
+      '<div class="card memcard"><div class="card-h"><div class="card-t">기억하는 것</div>'+
+        '<span class="tag on" id="memcount">0개</span></div>'+
+        '<div id="membody"></div>'+
+        '<div class="memadd"><input id="memadd" placeholder="직접 적어 둘 것 한 줄 (예: 커피는 아이스 아메리카노, 시럽 없이)" '+
+          'onkeydown="if(event.key===\'Enter\')addMem()">'+
+          '<button onclick="addMem()">추가</button></div>'+
+      '</div>'+
+      '<div class="card memcard"><div class="card-h"><div class="card-t">성격과 말투</div></div>'+
+        '<div id="perbody"></div>'+
+      '</div>'+
+      '<details class="card" style="margin-top:12px"><summary style="cursor:pointer;font-size:13px;color:var(--ink-3)">원문 보기 · 고치기</summary>'+
+      '<div class="field"><textarea id="mem" style="min-height:240px;line-height:1.7;margin-top:10px">'+esc(memRaw)+'</textarea></div>'+
+      '<button class="btn ghost" onclick="saveMem()">원문 그대로 저장</button></details>';
+    renderMem(); renderPersona();
+  });
+}
+function saveMem(){
+  fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({memory:document.getElementById('mem').value})})
+    .then(()=>{ toast('기억을 저장했어요'); loadMem(); });
+}
+function savePer(){
+  fetch('/api/persona',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({persona:document.getElementById('per').value})})
+    .then(()=>toast('성격을 저장했어요'));
+}
+
+/* ---------- 목표 ---------- */
+let goalForm = {goal:false, watch:false, digest:false};
+function toggleForm(k){ goalForm[k]=!goalForm[k]; loadGoals(); }
+
+function loadGoals(){
+  fetch('/api/goals').then(r=>r.json()).then(d=>{
+    const goals = d.items.length ? d.items.map(g=>
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">'+esc(g.title)+'</div>'+
+        '<span class="tag '+(g.active?'on':'off')+'">'+(g.active?'진행 중':'멈춤')+'</span></div>'+
+        '<div class="card-m">'+(g.state?esc(g.state):'아직 적어 둔 상태가 없어요')+'</div>'+
+        (g.notes&&g.notes.length?('<div class="notes">'+g.notes.map(n=>'<div class="note">'+esc(n)+'</div>').join('')+'</div>'):'')+
+        '<div class="btn-row">'+
+          '<button class="btn ghost" onclick="addNote(\''+esc(g.id)+'\')">기록 남기기</button>'+
+          '<button class="btn ghost" onclick="editGoal(\''+esc(g.id)+'\')">상태 고치기</button>'+
+          '<button class="btn ghost" onclick="toggleGoal(\''+esc(g.id)+'\')">'+(g.active?'멈추기':'다시 진행')+'</button>'+
+          '<button class="btn danger" onclick="delGoal(\''+esc(g.id)+'\')">지우기</button>'+
+        '</div>'+
+      '</div>').join('')
+      : '<div class="empty"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/></svg></div>'+
+        '아직 목표가 없어요.<br>오래 가는 일을 하나 적어 두면<br>맥클이 그 방향으로 판단합니다.</div>';
+
+    const goalFormHtml = goalForm.goal ?
+      '<div class="card">'+
+        '<div class="field"><label>이루려는 것</label><input id="g-title" placeholder="예: 3개월 안에 5kg 감량"></div>'+
+        '<div class="field"><label>지금 상태</label><input id="g-state" placeholder="예: 주 3회 운동 시작함"></div>'+
+        '<div class="btn-row"><button class="btn primary" style="flex:1;margin-top:0" onclick="addGoal()">만들기</button>'+
+        '<button class="btn ghost" onclick="toggleForm(\'goal\')">취소</button></div>'+
+      '</div>'
+      : '<button class="btn ghost addbtn" onclick="toggleForm(\'goal\')">+ 새 목표</button>';
+
+    const pros = d.proactive.length ? d.proactive.map(r=>
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">'+esc(r.title||r.id)+'</div>'+
+        '<span class="tag">'+(r.type==='watch'?'감시':'브리핑')+'</span></div>'+
+        '<div class="card-m">'+(r.type==='watch'
+          ? esc(r.url||'')+'<br>'+esc(String(r.every_minutes||30))+'분마다 확인'
+          : '매일 '+esc(r.at||''))+
+          (r.last_run?'<br>마지막 확인 '+esc(fmtWhen(r.last_run)):'')+'</div>'+
+        '<div class="btn-row"><button class="btn danger" onclick="delPro(\''+esc(r.id)+'\')">지우기</button></div>'+
+      '</div>').join('')
+      : '<div class="card-m" style="padding:4px 2px 10px">아직 없어요.</div>';
+
+    const watchForm = goalForm.watch ?
+      '<div class="card">'+
+        '<div class="field"><label>이름</label><input id="p-title" placeholder="예: 매주 월요일 아침 브리핑"></div>'+
+        '<div class="field"><label>볼 주소</label><input id="p-url" placeholder="https://..."></div>'+
+        '<div class="field"><label>확인 주기 (분)</label><input id="p-every" type="number" value="30" min="5"></div>'+
+        '<div class="field"><label>바뀌면 시킬 일</label><input id="p-goal" placeholder="바뀐 내용을 확인해서 알려줘"></div>'+
+        '<div class="btn-row"><button class="btn primary" style="flex:1;margin-top:0" onclick="addWatch()">감시 걸기</button>'+
+        '<button class="btn ghost" onclick="toggleForm(\'watch\')">취소</button></div>'+
+      '</div>' : '';
+
+    const digestForm = goalForm.digest ?
+      '<div class="card">'+
+        '<div class="field"><label>이름</label><input id="p-btitle" placeholder="예: 아침 브리핑"></div>'+
+        '<div class="field"><label>시각</label><input id="p-at" type="time" value="08:00"></div>'+
+        '<div class="btn-row"><button class="btn primary" style="flex:1;margin-top:0" onclick="addDigest()">브리핑 걸기</button>'+
+        '<button class="btn ghost" onclick="toggleForm(\'digest\')">취소</button></div>'+
+      '</div>' : '';
+
+    pageview.innerHTML=
+      '<h2 class="page-h">목표</h2>'+
+      '<p class="page-sub">오래 가는 일을 적어 두면, 맥클이 지시를 해석할 때 이 방향을 참고합니다.</p>'+
+      goals+
+      goalFormHtml+
+      '<div class="sec-h">먼저 알려 주기</div>'+
+      '<p class="page-sub" style="margin-bottom:10px">페이지가 바뀌거나 정해진 시각이 되면 맥클이 먼저 확인합니다.</p>'+
+      pros+
+      '<div class="btn-row" style="margin-bottom:12px">'+
+        '<button class="btn ghost" onclick="toggleForm(\'watch\')">+ 감시</button>'+
+        '<button class="btn ghost" onclick="toggleForm(\'digest\')">+ 브리핑</button>'+
+      '</div>'+
+      watchForm+digestForm;
+  });
+}
+function addGoal(){
+  const t=document.getElementById('g-title').value.trim();
+  const st=document.getElementById('g-state').value.trim();
+  if(!t){toast('목표를 적어 주세요');return;}
+  fetch('/api/goals',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({title:t,state:st})})
+    .then(()=>{goalForm.goal=false;toast('목표를 만들었어요');loadGoals();});
+}
+function addNote(id){
+  const t=prompt('오늘의 진행을 한 줄로 적어 주세요');
+  if(!t||!t.trim())return;
+  fetch('/api/goals/note',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({id,text:t.trim()})})
+    .then(r=>r.json()).then(j=>{toast(j.ok?'기록을 남겼어요':'남기지 못했어요');loadGoals();});
+}
+function toggleGoal(id){fetch('/api/goals/toggle',{method:'POST',
+  headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:new URLSearchParams({id})}).then(()=>loadGoals());}
+function delGoal(id){if(!confirm('이 목표를 지울까요?'))return;
+  fetch('/api/goals/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:new URLSearchParams({id})}).then(()=>{toast('지웠어요');loadGoals();});}
+function editGoal(id){
+  fetch('/api/goals/one?id='+encodeURIComponent(id)).then(r=>r.json()).then(d=>{
+    const st=prompt('지금 상태를 적어 주세요', d.state||'');
+    if(st===null)return;
+    fetch('/api/goals/update',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({id,title:d.title,state:st,active:d.active?'1':'0'})})
+      .then(()=>{toast('고쳤어요');loadGoals();});
+  });
+}
+function addWatch(){
+  const t=document.getElementById('p-title').value.trim();
+  const u=document.getElementById('p-url').value.trim();
+  const e=document.getElementById('p-every').value;
+  const g=document.getElementById('p-goal').value.trim();
+  if(!u){toast('주소를 넣어 주세요');return;}
+  fetch('/api/proactive',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({type:'watch',title:t,url:u,every:e,goal:g})})
+    .then(()=>{goalForm.watch=false;toast('감시를 걸었어요');loadGoals();});
+}
+function addDigest(){
+  const t=document.getElementById('p-btitle').value.trim()||'브리핑';
+  const at=document.getElementById('p-at').value;
+  fetch('/api/proactive',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({type:'digest',title:t,at})})
+    .then(()=>{goalForm.digest=false;toast('브리핑을 걸었어요');loadGoals();});
+}
+function delPro(id){if(!confirm('이 알림을 지울까요?'))return;
+  fetch('/api/proactive/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:new URLSearchParams({id})}).then(()=>{toast('지웠어요');loadGoals();});}
+
+/* ---------- 예약 ---------- */
+const WD=['월','화','수','목','금','토','일'];
+let schedForm=null;   // null | {} (새로 만들기) | {id,...} (고치기)
+let schedDays=[];
+
+function dayChips(){
+  return '<div class="dayrow">'+WD.map((d,i)=>
+    '<button type="button" class="daychip'+(schedDays.includes(i)?' on':'')+
+    '" onclick="toggleDay('+i+')">'+d+'</button>').join('')+'</div>';
+}
+function toggleDay(i){
+  schedDays = schedDays.includes(i) ? schedDays.filter(x=>x!==i) : schedDays.concat([i]).sort();
+  const box=document.getElementById('sched-form-box');
+  if(box){ box.querySelector('.dayrow').outerHTML=dayChips(); }
+}
+function schedFormHtml(){
+  const f=schedForm||{};
+  return '<div class="card" id="sched-form-box">'+
+    '<div class="field"><label>이름</label><input id="s-title" value="'+esc(f.title||'')+'" placeholder="예: 아침 날씨"></div>'+
+    '<div class="field"><label>할 일</label><input id="s-goal" value="'+esc(f.goal||'')+'" placeholder="네이버에서 서울 오늘 날씨 알려줘"></div>'+
+    '<div class="field"><label>시각</label><input id="s-at" type="time" value="'+esc(f.at||'08:00')+'"></div>'+
+    '<div class="field"><label>반복 간격 (분) — 비우면 위 시각에 하루 한 번</label>'+
+      '<input id="s-every" type="number" min="5" step="5" value="'+esc(f.every||'')+'" placeholder="예: 30"></div>'+
+    '<div class="field"><label>반복 시간대 (선택 · 간격을 채웠을 때만)</label>'+
+      '<div class="dayrow"><input id="s-from" type="time" value="'+esc(f['from']||'')+'">'+
+      '<span style="align-self:center;color:var(--ink-3)">~</span>'+
+      '<input id="s-until" type="time" value="'+esc(f.until||'')+'"></div></div>'+
+    '<div class="field"><label>요일 (아무것도 안 고르면 매일)</label>'+dayChips()+'</div>'+
+    '<div class="field"><label>한 번만 (선택 · 채우면 요일·시각은 무시)</label>'+
+      '<input id="s-once" type="datetime-local" value="'+esc(f.once||'')+'"></div>'+
+    '<div class="btn-row">'+
+      '<button class="btn primary" style="flex:1;margin-top:0" onclick="saveSched()">'+(f.id?'저장':'만들기')+'</button>'+
+      '<button class="btn ghost" onclick="schedForm=null;loadSched()">취소</button>'+
+    '</div></div>';
+}
+
+function loadSched(){
+  fetch('/api/schedules').then(r=>r.json()).then(d=>{
+    if(!d || !Array.isArray(d.items)) d = {items: []};
+    const list = d.items.length ? d.items.map(j=>{
+      const days = Array.isArray(j.days) ? j.days : [];
+      const hasDays = days.length && days.length<7;
+      const when = j.once ? ('한 번 · '+esc(fmtOnce(j.once)))
+        : (hasDays ? (days.map(i=>WD[i]||'').join('·')+' '+esc(j.at||''))
+                   : ('매일 '+esc(j.at||'')));
+      return '<div class="card">'+
+        '<div class="card-h"><div class="card-t">'+esc(j.title||j.id)+'</div>'+
+        '<span class="tag '+(j.enabled===false?'off':'on')+'">'+(j.enabled===false?'꺼짐':'켜짐')+'</span></div>'+
+        '<div class="card-m">'+when+
+          (nextRun(j)?'<br>다음 실행 '+esc(nextRun(j)):'')+
+          (j.last_run?'<br>마지막 실행 '+esc(fmtWhen(j.last_run)):'')+'</div>'+
+        '<div class="kv block"><span class="k">할 일</span><span class="v">'+esc(j.goal)+'</span></div>'+
+        '<div class="btn-row">'+
+          '<button class="btn ghost" onclick="runSched(\''+esc(j.id)+'\')">지금 실행</button>'+
+          '<button class="btn ghost" onclick="editSched(\''+esc(j.id)+'\')">고치기</button>'+
+          '<button class="btn ghost" onclick="toggleSched(\''+esc(j.id)+'\')">'+(j.enabled===false?'켜기':'끄기')+'</button>'+
+          '<button class="btn danger" onclick="delSched(\''+esc(j.id)+'\')">지우기</button>'+
+        '</div>'+
+      '</div>';
+    }).join('')
+      : '<div class="empty"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3.2 2"/></svg></div>'+
+        '아직 예약이 없어요.<br>정해진 때에 맥클이 알아서 일하게 해 보세요.</div>';
+
+    const form = schedForm ? schedFormHtml()
+      : '<button class="btn ghost addbtn" onclick="newSched()">+ 새 예약</button>';
+
+    pageview.innerHTML=
+      '<h2 class="page-h">예약</h2>'+
+      '<p class="page-sub">정해진 때에 맥클이 알아서 일하고, 결과를 대화에 남깁니다.</p>'+
+      list+form;
+  }).catch(e=>{
+    pageview.innerHTML='<h2 class="page-h">예약</h2>'+
+      '<div class="empty">예약 목록을 불러오지 못했어요.<br>잠시 뒤 다시 열어 주세요.</div>';
+  });
+}
+function newSched(){ schedForm={}; schedDays=[]; loadSched(); }
+function editSched(id){
+  fetch('/api/schedules').then(r=>r.json()).then(d=>{
+    const j=d.items.find(x=>x.id===id);
+    if(!j){toast('예약을 찾지 못했어요');return;}
+    schedForm=j; schedDays=(j.days||[]).slice(); loadSched();
+  });
+}
+function fmtOnce(v){ return fmtWhen(v); }
+/* 다음에 언제 도는지 계산한다. 못 구하면 빈 문자열. */
+function nextRun(j){
+  if(j.enabled===false) return '';
+  if(j.once){
+    const d=new Date(j.once);
+    if(isNaN(d)) return '';
+    return d.getTime()>Date.now() ? fmtSoon(d) : '지난 예약';
+  }
+  if(!j.at) return '';
+  const [hh,mm]=j.at.split(':').map(Number);
+  const days=(j.days&&j.days.length)?j.days:[0,1,2,3,4,5,6];
+  const now=new Date();
+  for(let i=0;i<8;i++){
+    const d=new Date(now); d.setDate(now.getDate()+i); d.setHours(hh,mm,0,0);
+    if(d.getTime()<=now.getTime()) continue;
+    if(!days.includes((d.getDay()+6)%7)) continue;
+    const same=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+    if(same(d,now)) return '오늘 '+j.at;
+    const t=new Date(now); t.setDate(now.getDate()+1);
+    if(same(d,t)) return '내일 '+j.at;
+    return WD[(d.getDay()+6)%7]+'요일 '+j.at;
+  }
+  return '';
+}
+function fmtSoon(d){
+  const p=n=>String(n).padStart(2,'0');
+  const now=new Date();
+  const same=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+  const t=p(d.getHours())+':'+p(d.getMinutes());
+  if(same(d,now)) return '오늘 '+t;
+  return (d.getMonth()+1)+'.'+d.getDate()+' '+t;
+}
+function fmtWhen(v){
+  if(v==null || v==='') return '';
+  if(typeof v === 'number' || /^\d+(\.\d+)?$/.test(String(v))){
+    let n = Number(v);
+    if(n < 1e12) n *= 1000;
+    const d = new Date(n);
+    if(isNaN(d)) return '';
+    const p = x => String(x).padStart(2,'0');
+    return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+  }
+  return String(v).replace('T',' ').slice(0,16);
+}
+function saveSched(){
+  const t=document.getElementById('s-title').value.trim();
+  const g=document.getElementById('s-goal').value.trim();
+  const at=document.getElementById('s-at').value;
+  const once=document.getElementById('s-once').value;
+  const every=(document.getElementById('s-every')||{}).value||'';
+  const from=(document.getElementById('s-from')||{}).value||'';
+  const until=(document.getElementById('s-until')||{}).value||'';
+  if(!g){toast('할 일을 적어 주세요');return;}
+  const body=new URLSearchParams({title:t,goal:g,at,once,days:schedDays.join(','),
+    every:every.trim(),from:from.trim(),until:until.trim()});
+  const isEdit = schedForm && schedForm.id;
+  if(isEdit) body.set('id', schedForm.id);
+  fetch(isEdit?'/api/schedules/update':'/api/schedules',
+        {method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body})
+    .then(r=>r.json()).then(j=>{
+      if(j.ok===false){toast(j.reason||'저장하지 못했어요');return;}
+      schedForm=null; toast(isEdit?'예약을 고쳤어요':'예약을 만들었어요'); loadSched();
+    }).catch(()=>toast('저장하지 못했어요'));
+}
+function runSched(id){
+  fetch('/api/schedules/run',{method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({id})})
+    .then(r=>r.json()).then(j=>{
+      if(j.ok){
+        toast('지금 실행할게요. 결과는 대화에 남아요');
+        // 실행한 예약의 진행 카드 자리로 정확히 넘어간다(엉뚱한 위치 금지)
+        wantFocus=true;
+        go('chat',{bottom:true});
+        setTimeout(()=>{ if(wantFocus) focusLast(); },900);
+        setTimeout(()=>{ if(wantFocus) focusLast(); },2600);
+      }
+      else toast(j.reason||'실행하지 못했어요');
+    }).catch(()=>toast('실행하지 못했어요'));
+}
+function toggleSched(id){fetch('/api/schedules/toggle',{method:'POST',
+  headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:new URLSearchParams({id})}).then(()=>loadSched());}
+function delSched(id){if(!confirm('이 예약을 지울까요?'))return;
+  fetch('/api/schedules/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:new URLSearchParams({id})}).then(()=>{toast('지웠어요');loadSched();});}
+
+/* ---------- 설정 ---------- */
+let ENG={mode:'api',model:'',apiModel:''}, ENG_LOCAL=[], ENG_API=[], ENG_OLLAMA=false;
+function loadEngine(){
+  fetch('/api/engine').then(r=>r.json()).then(d=>{
+    ENG=d.engine||ENG; ENG_LOCAL=d.local||[]; ENG_API=d.api||[]; ENG_OLLAMA=!!d.ollamaOk;
+    renderEngine();
+  }).catch(()=>{ const t=document.getElementById('engine-tag'); if(t) t.textContent='확인 실패'; });
+}
+let ENG_TAB='';   // 지금 보고 있는 탭(저장된 mode 와 다를 수 있다)
+function engTab(t){ ENG_TAB=t; renderEngine(); }
+function renderEngine(){
+  const tag=document.getElementById('engine-tag');
+  const a=document.getElementById('eng-api'), l=document.getElementById('eng-local');
+  const box=document.getElementById('local-box'), abox=document.getElementById('api-box');
+  if(!tag||!a||!l) return;
+  if(!ENG_TAB) ENG_TAB=(ENG.mode==='local'?'local':'api');
+  const savedLocal=ENG.mode==='local';
+  const view=ENG_TAB;
+  tag.className='tag '+(savedLocal?'off':'on');
+  tag.textContent=(savedLocal?'로컬 · ':( 'API · '))+(savedLocal?(ENG.model||'모델 없음'):ENG.apiModel);
+  // 탭 표시: 지금 보는 탭을 진하게, 저장된 모드에는 점을 붙인다
+  a.className='btn '+(view==='api'?'primary':'ghost');
+  a.style.cssText='margin-top:0;width:auto;flex:1';
+  a.textContent='API (제미나이)'+(!savedLocal?' ●':'');
+  l.className='btn '+(view==='local'?'primary':'ghost');
+  l.style.cssText='margin-top:0;width:auto;flex:1';
+  l.textContent='로컬 LLM'+(savedLocal?' ●':'');
+  if(abox) abox.style.display=view==='local'?'none':'block';
+  if(box) box.style.display=view==='local'?'block':'none';
+  if(view!=='local'){ renderApiList(); return; }
+  loadLocalMemory();
+  const list=document.getElementById('local-list');
+  if(!list) return;
+  if(!ENG_OLLAMA){ list.innerHTML='<div class="card-m dim">이 맥에서 로컬 LLM(ollama)이 응답하지 않아요. 맥에서 <b>ollama serve</b> 가 도는지 확인해 주세요.</div>'; return; }
+  if(!ENG_LOCAL.length){ list.innerHTML='<div class="card-m dim">받아 둔 모델이 없어요. 맥에서 <b>ollama pull 모델명</b> 으로 받으면 여기 나타납니다.</div>'; return; }
+  const isLocal=savedLocal;
+  const sel=PICK_LOCAL||(isLocal?ENG.model:'');
+  list.innerHTML=ENG_LOCAL.map(m=>{
+    const on=m.name===sel, cur=(isLocal && m.name===ENG.model);
+    return '<div onclick="pickModel(\''+esc(m.name)+'\')" style="display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:11px;cursor:pointer;'+
+      'background:'+(on?'var(--accent-soft,rgba(49,130,246,.10))':'transparent')+';'+
+      'border:1px solid '+(on?'var(--accent)':'transparent')+'">'+
+      '<span style="flex:0 0 auto;width:17px;height:17px;border-radius:50%;'+
+        'border:2px solid '+(on?'var(--accent)':'var(--line)')+';'+
+        'background:'+(on?'var(--accent)':'transparent')+';box-shadow:inset 0 0 0 3px var(--bg)"></span>'+
+      '<span style="flex:1;min-width:0">'+
+        '<span style="display:block;font-weight:600;font-size:13px">'+esc(m.name)+'</span>'+
+        '<span style="display:block;font-size:11px;color:var(--ink-3);margin-top:2px">'+
+          [m.params, m.sizeGb?m.sizeGb+'GB':'', m.tools?'도구 사용 가능':'도구 미지원'].filter(Boolean).join(' · ')+
+          (cur?' · <b style="color:var(--ok)">지금 사용 중</b>':'')+'</span></span></div>';
+  }).join('')+
+  '<div class="btn-row"><button class="btn primary" id="local-apply" style="margin-top:10px" onclick="applyLocalModel()">'+
+    ((isLocal&&!PICK_LOCAL)?'적용됨':'적용')+'</button></div>'+
+  (PICK_LOCAL
+    ?'<div class="card-m dim" style="margin-top:6px">고른 모델: <b>'+esc(PICK_LOCAL)+'</b> — 아직 적용 전</div>'
+    :(isLocal
+      ?'<div class="card-m dim" style="margin-top:6px">지금 쓰는 모델: <b>'+esc(ENG.model||'')+'</b> · 바꾸려면 고른 뒤 <b>적용</b>을 누르세요.</div>'
+      :'<div class="card-m dim" style="margin-top:6px">지금은 <b>API(제미나이)</b>로 돌고 있습니다. 이 모델로 바꾸려면 고른 뒤 <b>적용</b>을 누르세요.</div>'));
+}
+function loadLocalMemory(){
+  fetch('/api/local_memory').then(r=>r.json()).then(d=>{
+    const t=document.getElementById('lm-text'), info=document.getElementById('lm-info');
+    if(!t||!info) return;
+    t.value=d.text||'';
+    info.innerHTML=(d.custom?'직접 쓴 기억을 씁니다.':'자동 압축본입니다.')+
+      ' <span style="opacity:.6">전체 기억 '+d.fullLen+'자 → 로컬용 '+(d.text||'').length+'자</span>';
+  }).catch(()=>{});
+}
+function lmSave(){
+  const t=document.getElementById('lm-text');
+  fetch('/api/local_memory',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({text:t.value})})
+   .then(r=>r.json()).then(()=>loadLocalMemory()).catch(()=>{});
+}
+function lmReset(){
+  fetch('/api/local_memory',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({reset:'1'})})
+   .then(r=>r.json()).then(()=>loadLocalMemory()).catch(()=>{});
+}
+function setEngine(mode){
+  if(mode==='local' && !ENG_OLLAMA){ toast('이 맥에서 로컬 LLM이 응답하지 않아요'); return; }
+  fetch('/api/engine',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({mode:mode, model:(mode==='local'?(ENG.model||''):'')})})
+   .then(r=>r.json()).then(d=>{
+     if(!d.ok){ toast(d.error||'바꾸지 못했어요'); return; }
+     ENG=d.engine; ENG_TAB=mode; loadEngine(); toast(mode==='local'?'로컬 LLM 으로 바꿨어요':'API 로 바꿨어요');
+   }).catch(()=>toast('바꾸지 못했어요'));
+}
+let PICK_API='';
+// 용도별 분류. 지금 쓰는 모델이 속한 갈래만 펼쳐 둔다.
+const API_GROUPS=[
+  {id:'fast',  t:'빠른 일상 작업', d:'대화·요약·간단한 검색. 응답이 가장 빠릅니다.'},
+  {id:'pro',   t:'복잡한 작업', d:'여러 단계를 이어서 판단할 때. 느리지만 꼼꼼합니다.'},
+  {id:'latest',t:'최신 세대 (Gemini 4)', d:'가장 새로운 모델. 문제가 생기면 위의 빠른 모델로 돌아오세요.'},
+  {id:'agent', t:'에이전트 특화', d:'Antigravity 계열. 도구를 오래 쓰는 작업에 맞춰진 모델입니다.'},
+  {id:'omni',  t:'멀티모달·특수', d:'이미지·오디오를 함께 다루는 계열입니다.'},
+  {id:'gemma', t:'오픈 모델 (Gemma)', d:'구글의 공개 모델 계열입니다.'},
+  {id:'old',   t:'이전 세대 (2.5)', d:'예전 모델. 특별한 이유가 없으면 위쪽을 쓰세요.'},
+];
+function apiGroup(n){
+  if(/^gemini-4/.test(n)) return 'latest';
+  if(/^antigravity/.test(n)) return 'agent';
+  if(/^gemini-omni/.test(n)) return 'omni';
+  if(/^gemma/.test(n)) return 'gemma';
+  if(/^gemini-2\.5/.test(n)) return 'old';
+  if(/-pro(-|$)/.test(n) || /pro-latest/.test(n)) return 'pro';
+  if(/^gemini-3\.\d.*pro/.test(n)) return 'pro';
+  if(/flash|customtools/.test(n)) return 'fast';
+  return 'latest';
+}
+function renderApiList(){
+  const list=document.getElementById('api-list');
+  if(!list) return;
+  if(!ENG_API.length){
+    list.innerHTML='<div class="card-m dim">서버에서 API 모델 목록을 받지 못했어요. Gemini 키가 등록돼 있는지 설정에서 확인해 주세요.</div>';
+    return;
+  }
+  if(!PICK_API) PICK_API=ENG.apiModel||ENG_API[0].name;
+  const buckets={};
+  ENG_API.forEach(m=>{ const g=apiGroup(m.name); (buckets[g]=buckets[g]||[]).push(m); });
+  list.innerHTML=API_GROUPS.filter(G=>buckets[G.id]).map(G=>{
+    const rows=buckets[G.id];
+    const hasPick=rows.some(m=>m.name===PICK_API);
+    const open=hasPick||apiGroup(ENG.apiModel||'')===G.id;
+    const body=rows.map(m=>{
+      const on=m.name===PICK_API, cur=(ENG.mode==='api' && m.name===ENG.apiModel);
+      return '<div onclick="pickApiModel(\''+esc(m.name)+'\')" '+
+        'style="display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:11px;cursor:pointer;'+
+        'background:'+(on?'var(--accent-soft,rgba(49,130,246,.10))':'transparent')+';'+
+        'border:1px solid '+(on?'var(--accent)':'transparent')+'">'+
+        '<span style="flex:0 0 auto;width:17px;height:17px;border-radius:50%;'+
+          'border:2px solid '+(on?'var(--accent)':'var(--line)')+';'+
+          'background:'+(on?'var(--accent)':'transparent')+';'+
+          'box-shadow:inset 0 0 0 3px var(--bg)"></span>'+
+        '<span style="flex:1;min-width:0">'+
+          '<span style="display:block;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+
+            esc(m.name)+'</span>'+
+          '<span style="display:block;font-size:11px;color:var(--ink-3);margin-top:2px">'+
+            [m.label||'', (m.ctx?Math.round(m.ctx/1000)+'K':'')].filter(Boolean).join(' · ')+
+            (cur?' · <b style="color:var(--ok)">지금 사용 중</b>':'')+'</span>'+
+        '</span></div>';
+    }).join('');
+    return '<details '+(open?'open ':'')+'style="margin-top:6px;border:1px solid var(--line);border-radius:12px;padding:2px 10px">'+
+      '<summary style="cursor:pointer;padding:9px 0;list-style:none;display:flex;align-items:center;gap:8px">'+
+        '<span style="font-weight:700;font-size:13px">'+G.t+'</span>'+
+        '<span class="tag" style="font-size:10.5px">'+rows.length+'</span>'+
+        (hasPick?'<span class="tag on" style="font-size:10.5px">선택됨</span>':'')+
+      '</summary>'+
+      '<div class="card-m dim" style="margin:0 0 6px;font-size:11.5px">'+G.d+'</div>'+
+      body+'<div style="height:6px"></div></details>';
+  }).join('');
+  syncApiPick();
+}
+function pickApiModel(name){
+  PICK_API=name; renderApiList();
+}
+function syncApiPick(){
+  const info=document.getElementById('api-pick-info');
+  const btn=document.getElementById('api-apply');
+  const isApi=ENG.mode==='api';
+  if(info){
+    if(isApi && PICK_API===ENG.apiModel) info.innerHTML='지금 쓰는 모델: <b>'+esc(ENG.apiModel||'')+'</b>';
+    else if(PICK_API) info.innerHTML='고른 모델: <b>'+esc(PICK_API)+'</b> — 아직 적용 전';
+    else info.innerHTML='';
+  }
+  if(btn){ btn.textContent=(isApi && PICK_API===ENG.apiModel)?'적용됨':'적용'; }
+}
+function applyApiModel(){
+  if(!PICK_API){ toast('모델을 먼저 고르세요'); return; }
+  fetch('/api/engine',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({mode:'api', model:'', apiModel:PICK_API})})
+   .then(r=>r.json()).then(d=>{
+     if(!d.ok){ toast(d.error||'바꾸지 못했어요'); return; }
+     ENG=d.engine; ENG_TAB='api'; loadModelChip(); renderEngine(); syncApiPick();
+     toast('API 모델을 '+PICK_API+' 로 바꿨어요');
+   }).catch(()=>toast('바꾸지 못했어요'));
+}
+let PICK_LOCAL='';
+function pickModel(name){ PICK_LOCAL=name; renderEngine(); }
+function applyLocalModel(){
+  const pick=PICK_LOCAL;
+  if(!pick){ toast('모델을 먼저 고르세요'); return; }
+  fetch('/api/engine',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({mode:'local', model:pick})})
+   .then(r=>r.json()).then(d=>{
+     if(!d.ok){ toast(d.error||'바꾸지 못했어요'); return; }
+     ENG=d.engine; ENG_TAB='local'; PICK_LOCAL=''; loadEngine(); loadModelChip();
+     toast(pick+' 로 바꿨어요');
+   }).catch(()=>toast('바꾸지 못했어요'));
+}
+function loadSettings(){
+  fetch('/api/settings').then(r=>r.json()).then(d=>{
+    const logins = d.logins.length ? d.logins.map(l=>
+      '<div class="kv"><span class="k"><b>'+esc(l.service)+'</b>'+
+        (l.account?'<br><span style="font-weight:400;color:var(--ink-3)">'+esc(l.account)+'</span>':'')+'</span>'+
+        '<span class="v"><button class="btn danger" onclick="delLogin(\''+esc(l.service)+'\',\''+esc(l.account||'')+'\')">지우기</button></span></div>'
+      ).join('')
+      : '<div class="empty" style="padding:18px 0">저장된 로그인이 없어요.</div>';
+
+    pageview.innerHTML=
+      '<h2 class="page-h">설정</h2>'+
+      '<p class="page-sub">맥클이 쓰는 키와 로그인, 대화 기록을 관리합니다.</p>'+
+      '<div class="card" id="svc-card">'+
+        '<div class="card-h svc-head"><div class="card-t">연결된 서비스</div>'+
+          '<span class="svc-count" id="svc-count">확인 중…</span></div>'+
+        '<div class="card-m">지금 실제로 통하는 것만 표시해요. 회색은 꺼졌거나 아직 연결 전입니다.</div>'+
+        '<div class="svc-grid" id="svc-grid"></div>'+
+        '<div id="svc-fix"></div>'+
+        '<button class="idea-refresh" onclick="loadServices()" style="margin-top:10px">'+
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>'+
+          '다시 확인</button>'+
+      '</div>'+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">디자인 테마</div></div>'+
+        '<div class="card-m">맥클 기본 스타일과 피클 스타일 중 원하는 테마를 고릅니다.</div>'+
+        '<div class="btn-row">'+
+          '<button class="btn '+(curSkin()==='maccle'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setSkin(\'maccle\')">맥클 테마</button>'+
+          '<button class="btn '+(curSkin()==='pickle'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setSkin(\'pickle\')">피클 테마</button>'+
+        '</div>'+
+      '</div>'+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">화면</div></div>'+
+        '<div class="card-m">밝게 볼지 어둡게 볼지 고릅니다.</div>'+
+        '<div class="btn-row">'+
+          '<button class="btn '+(curTheme()==='auto'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'auto\')">기기 설정</button>'+
+          '<button class="btn '+(curTheme()==='light'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'light\')">밝게</button>'+
+          '<button class="btn '+(curTheme()==='dark'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'dark\')">어둡게</button>'+
+        '</div>'+
+      '</div>'+
+      '<div class="card" id="engine-card">'+
+        '<div class="card-h"><div class="card-t">두뇌</div>'+
+          '<span class="tag" id="engine-tag">확인 중…</span></div>'+
+        '<div class="card-m">API(제미나이)로 돌릴지, 이 맥에 설치된 로컬 LLM으로 돌릴지 고릅니다.</div>'+
+        '<div class="btn-row">'+
+          '<button class="btn ghost" style="margin-top:0;width:auto;flex:1" id="eng-api" onclick="engTab(\'api\')">API (제미나이)</button>'+
+          '<button class="btn ghost" style="margin-top:0;width:auto;flex:1" id="eng-local" onclick="engTab(\'local\')">로컬 LLM</button>'+
+        '</div>'+
+        '<div id="api-box" style="display:none">'+
+          '<div class="card-m" style="margin-top:12px">모델을 <b>고르기만</b> 하면 아직 안 바뀝니다. 고른 뒤 아래 <b>적용</b>을 눌러야 다음 작업부터 그 모델로 돕니다.</div>'+'<div id="api-pick-info" class="card-m" style="margin-top:6px"></div>'+
+          '<div id="api-list" style="max-height:360px;overflow-y:auto;margin-top:6px;-webkit-overflow-scrolling:touch"></div>'+
+          '<div class="btn-row"><button class="btn primary" id="api-apply" style="margin-top:10px" onclick="applyApiModel()">적용</button></div>'+
+          '<div class="card-m dim" style="margin-top:8px">적용을 눌러야 다음 작업부터 바뀝니다.</div>'+
+        '</div>'+
+        '<div id="local-box" style="display:none">'+
+          '<div class="card-m" style="margin-top:12px">이 맥에 받아 둔 모델입니다. 도구 호출이 되는 모델을 위에 둡니다.</div>'+
+          '<div id="local-list"><div class="card-m dim">찾는 중…</div></div>'+
+          '<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">'+
+            '<div class="card-t" style="font-size:14px">로컬용 기억 (짧게)</div>'+
+            '<div class="card-m" id="lm-info">불러오는 중…</div>'+
+            '<textarea id="lm-text" style="width:100%;min-height:120px;margin-top:8px;padding:10px;border-radius:10px;border:1px solid var(--line);background:transparent;color:inherit;font-size:13px;line-height:1.6;font-family:inherit"></textarea>'+
+            '<div class="btn-row">'+
+              '<button class="btn ghost" style="margin-top:8px;width:auto;flex:1" onclick="lmReset()">자동 압축으로 되돌리기</button>'+
+              '<button class="btn primary" style="margin-top:8px;width:auto;flex:1" onclick="lmSave()">저장</button>'+
+            '</div>'+
+            '<div class="card-m dim" style="margin-top:8px">로컬 모델일 때만 이 내용이 들어갑니다. 짧을수록 빠릅니다. 비워 두면 자동 압축본을 씁니다.</div>'+
+          '</div>'+
+        '</div>'+
+      '</div>'+
+      (d.keyOk
+        ? '<details class="card kcard"><summary class="ksum">'+
+            '<span class="card-t">Gemini API 키</span>'+
+            '<span class="tag on">등록됨</span></summary>'+
+            '<div class="card-m">키를 바꾸려면 새 값을 넣어 주세요. 맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
+            '<form method="post" action="/key" class="field">'+
+              '<input type="password" name="key" placeholder="AIza...">'+
+              '<button class="btn primary">키 바꾸기</button>'+
+            '</form></details>'
+        : '<div class="card">'+
+            '<div class="card-h"><div class="card-t">Gemini API 키</div>'+
+            '<span class="tag off">없음</span></div>'+
+            '<div class="card-m">일을 시키려면 키가 필요합니다. 맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
+            '<form method="post" action="/key" class="field">'+
+              '<input type="password" name="key" placeholder="AIza...">'+
+              '<button class="btn primary">키 저장</button>'+
+            '</form>'+
+          '</div>')+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
+        '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+
+        logins+
+      '</div>'+
+      '<div class="card" id="guest-card">'+
+        '<div class="card-h"><div class="card-t">게스트 체험</div>'+
+          '<span class="tag" id="guest-funnel-tag">확인 중…</span></div>'+
+        '<div class="card-m">외부 사람이 잠깐 써 볼 링크를 만듭니다. 별도 폴더·별도 크롬으로 돌아서 내 데이터·로그인에는 손대지 못해요.</div>'+
+        '<div id="guest-body"><div class="card-m dim">불러오는 중…</div></div>'+
+      '</div>'+
+      '<div class="card" id="sec-card">'+
+        '<div class="card-h"><div class="card-t">접속 보안</div></div>'+
+        '<div class="card-m" id="sec-body">확인 중…</div>'+
+      '</div>'+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">자주 쓰는 절차</div></div>'+
+        '<div class="card-m">사이트마다 요령을 적어 두면 맥클이 그 일을 할 때 참고합니다.</div>'+
+        '<div id="skills-box"><div class="card-m dim">불러오는 중…</div></div>'+
+        '<button class="btn ghost addbtn" style="margin-top:10px" onclick="skillForm()">+ 절차 추가</button>'+
+      '</div>'+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">대화 기록</div></div>'+
+        '<div class="card-m">'+d.msgCount+'개 메시지가 저장돼 있어요. 지워도 기억은 남고, 지운 대화는 사본으로 남겨 둡니다.</div>'+
+        '<div class="btn-row"><button class="btn danger" onclick="clearChat()">대화 기록 지우기</button></div>'+
+      '</div>'+
+      '<details class="card kcard" id="shot-card"><summary class="ksum">'+
+        '<span class="card-t">맥클 화면</span><span class="tag">보기</span></summary>'+
+        '<div class="card-m">에이전트가 조작하는 크롬 탭만 보입니다. 직접 연 탭은 건드리지 않아요.</div>'+
+        '<img id="shot-img" src="/shot.png?t='+Date.now()+'" class="shot" style="margin:12px 0 16px">'+
+      '</details>';
+    loadSkills();
+    loadSecurity();
+    loadServices();
+    loadGuest();
+    loadEngine();
+    watchShot();
+  });
+}
+/* ---------- 게스트 체험 ---------- */
+let guestTimer=null;
+function fmtLeft(sec){
+  if(sec<=0) return '만료됨';
+  const m=Math.floor(sec/60), s=sec%60;
+  return m>0 ? (m+'분'+(s?(' '+s+'초'):'')) : (s+'초');
+}
+function loadGuest(){
+  const body=document.getElementById('guest-body');
+  const tag=document.getElementById('guest-funnel-tag');
+  if(!body) return;
+  clearInterval(guestTimer);
+  fetch('/api/guest').then(r=>r.json()).then(d=>{
+    if(d.error){ body.innerHTML='<div class="card-m dim">'+esc(d.error)+'</div>'; return; }
+    if(tag){
+      tag.textContent=d.funnelOn?'인터넷에 열림':'인터넷에 닫힘';
+      tag.className='tag '+(d.funnelOn?'on':'off');
+    }
+    const links=(d.links||[]).map(l=>
+      '<div class="kv"><span class="k"><b>'+esc(l.label||'게스트')+'</b><br>'+
+        '<span style="font-weight:400;color:var(--ink-3)">남은 '+fmtLeft(l.remaining)+'</span></span>'+
+        '<span class="v" style="display:flex;gap:6px">'+
+          '<button class="btn ghost" style="margin-top:0;width:auto" onclick="copyGuest(\''+esc(l.url)+'\')">복사</button>'+
+          '<button class="btn danger" style="margin-top:0;width:auto" onclick="revokeGuest(\''+esc(l.token)+'\')">끊기</button>'+
+        '</span></div>'
+    ).join('') || '<div class="empty" style="padding:14px 0">지금 열려 있는 게스트 링크가 없어요.</div>';
+
+    body.innerHTML=
+      '<div class="btn-row" style="margin-bottom:10px">'+
+        '<button class="btn '+(d.funnelOn?'ghost':'primary')+'" style="margin-top:0;width:auto;flex:1" onclick="toggleFunnel('+(d.funnelOn?0:1)+')">'+
+          (d.funnelOn?'인터넷에 닫기':'인터넷에 열기')+'</button>'+
+      '</div>'+
+      '<div class="card-m" style="margin-bottom:6px">오늘 게스트 사용 '+(d.usageToday||0)+' / '+(d.dailyLimit||30)+'건</div>'+
+      '<div class="field" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
+        '<select id="guest-min" style="flex:1;min-width:100px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);font-size:15px">'+
+          '<option value="5">5분</option><option value="10">10분</option>'+
+          '<option value="30">30분</option><option value="60">1시간</option>'+
+        '</select>'+
+        '<input id="guest-label" placeholder="이름 (선택)" style="flex:1;min-width:120px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);font-size:15px">'+
+        '<button class="btn primary" style="margin-top:0;width:auto" onclick="newGuest()">링크 만들기</button>'+
+      '</div>'+
+      '<div style="margin-top:12px">'+links+'</div>'+
+      '<div class="card-m dim" style="margin-top:10px">게스트는 웹페이지만 다룰 수 있어요. 로그인·기억·예약·맥 앱 조작은 막혀 있습니다.</div>';
+    // 남은 시간 갱신
+    guestTimer=setInterval(()=>{ if(curTab==='set') loadGuest(); }, 15000);
+  }).catch(()=>{ body.innerHTML='<div class="card-m dim">불러오지 못했어요.</div>'; });
+}
+function newGuest(){
+  const min=(document.getElementById('guest-min')||{}).value||5;
+  const label=(document.getElementById('guest-label')||{}).value||'';
+  fetch('/api/guest/new',{method:'POST',body:new URLSearchParams({minutes:min,label})})
+    .then(r=>r.json()).then(d=>{
+      if(d.ok){ toast('링크를 만들었어요 ('+d.minutes+'분)'); copyGuest(d.url); loadGuest(); }
+      else toast(d.error||'만들지 못했어요');
+    }).catch(()=>toast('만들지 못했어요'));
+}
+function revokeGuest(tok){
+  fetch('/api/guest/revoke',{method:'POST',body:new URLSearchParams({token:tok})})
+    .then(r=>r.json()).then(()=>{ toast('링크를 끊었어요'); loadGuest(); });
+}
+function toggleFunnel(on){
+  toast(on?'퍼널을 켜는 중…':'퍼널을 끄는 중…');
+  fetch('/api/guest/funnel',{method:'POST',body:new URLSearchParams({on:String(on)})})
+    .then(r=>r.json()).then(d=>{
+      if(d.needEnable){
+        toast('테일스케일에서 퍼널 허용이 필요해요');
+        if(d.enableUrl) window.open(d.enableUrl,'_blank');
+      } else if(d.ok){ toast(d.funnelOn?'인터넷에 열었어요':'인터넷에서 닫았어요'); }
+      else toast(d.error||'바꾸지 못했어요');
+      loadGuest();
+    }).catch(()=>toast('바꾸지 못했어요'));
+}
+function copyGuest(url){
+  const t=document.createElement('textarea');
+  t.value=url; t.style.cssText='position:fixed;opacity:.01;top:0;left:0;font-size:16px';
+  document.body.appendChild(t); t.focus(); t.select();
+  let ok=false; try{ ok=document.execCommand('copy'); }catch(e){}
+  document.body.removeChild(t);
+  if(ok) toast('링크를 복사했어요');
+  else prompt('링크를 복사하세요', url);
+}
+/* ---------- 연결된 서비스 ---------- */
+function loadServices(){
+  const grid=document.getElementById('svc-grid');
+  const cnt=document.getElementById('svc-count');
+  const fix=document.getElementById('svc-fix');
+  if(!grid) return;
+  fetch('/api/services').then(r=>r.json()).then(d=>{
+    const list=d.services||[];
+    cnt.textContent=(d.ok_count||0)+' / '+(d.total||0)+' 연결됨';
+    grid.innerHTML=list.map(s=>{
+      const cls=s.state==='ok'?'ok':(s.state==='off'?'off':'unknown');
+      const label=s.state==='ok'?'연결됨':(s.state==='off'?'꺼짐':'확인 필요');
+      return '<button class="svc '+cls+'" title="'+esc(s.desc||'')+'" data-i="'+esc(s.id)+'">'+
+        '<div class="svc-ico">'+esc(s.emoji||'•')+'<span class="svc-dot"></span></div>'+
+        '<div class="svc-name">'+esc(s.name)+'</div>'+
+        '<div class="svc-state">'+esc(s.state==='ok'&&s.detail?s.detail:label)+'</div>'+
+      '</button>';
+    }).join('');
+    grid.querySelectorAll('.svc').forEach(btn=>{
+      btn.onclick=()=>{
+        const s=list.find(x=>x.id===btn.dataset.i); if(!s) return;
+        if(s.state==='ok') toast(s.name+' — '+(s.desc||'연결됨'));
+        else toast(s.name+' — '+(s.reason||'연결되지 않았어요')+(s.fix?' · '+s.fix:''));
+      };
+    });
+    const offs=list.filter(s=>s.state==='off');
+    fix.innerHTML=offs.length?offs.map(s=>
+      '<div class="svc-fix"><b>'+esc(s.name)+'</b> — '+esc(s.reason||'연결되지 않았어요')+
+      (s.fix?'<br>'+esc(s.fix):'')+'</div>').join(''):'';
+  }).catch(()=>{
+    if(cnt) cnt.textContent='확인하지 못했어요';
+  });
+}
+/* 미리보기는 펼쳐 놓은 동안에만 3초마다 새로 받는다.
+   접어 두면 요청도 멈춘다(안 보는 화면을 계속 받을 이유가 없다). */
+let shotTimer=null;
+function watchShot(){
+  const card=document.getElementById('shot-card');
+  const img=document.getElementById('shot-img');
+  if(!card||!img) return;
+  const tick=()=>{ if(img) img.src='/shot.png?t='+Date.now(); };
+  card.addEventListener('toggle',()=>{
+    clearInterval(shotTimer); shotTimer=null;
+    if(card.open){ tick(); shotTimer=setInterval(tick,3000); }
+  });
+}
+function loadSecurity(){
+  fetch('/api/security').then(r=>r.json()).then(d=>{
+    const b=document.getElementById('sec-body');
+    if(!b) return;
+    const code = d.code
+      ? '<div class="kv"><span class="k">같은 와이파이 코드</span><span class="v" style="font-family:ui-monospace,monospace;letter-spacing:.1em">'+esc(d.code)+'</span></div>'
+      : '';
+    const where = d.lanIp
+      ? '<div class="kv"><span class="k">집에서 여는 주소</span><span class="v">'+esc(d.lanIp)+':8765</span></div>'
+      : '';
+    b.innerHTML =
+      '<div class="card-m" style="margin-bottom:10px">밖에서는 테일넷 주소로 열립니다. 같은 와이파이에서 열면 아래 코드를 한 번 넣어야 해요.</div>'+
+      where+code+
+      (d.trusted
+        ? '<div class="btn-row" style="margin-top:12px"><button class="btn ghost" onclick="toggleLan('+(d.openLan?'0':'1')+')">'+
+          (d.openLan?'같은 와이파이 코드 다시 켜기':'같은 와이파이 코드 끄기')+'</button></div>'
+        : '');
+  }).catch(()=>{});
+}
+function toggleLan(on){
+  fetch('/api/security/openlan',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({on:String(on)})})
+    .then(r=>r.json()).then(j=>{
+      if(j.ok===false){toast(j.reason||'바꾸지 못했어요');return;}
+      toast(j.openLan?'코드를 껐어요. 같은 와이파이에서는 바로 열려요':'코드를 켰어요');
+      loadSecurity();
+    }).catch(()=>toast('바꾸지 못했어요'));
+}
+function loadSkills(){
+  const box=document.getElementById('skills-box');
+  if(!box) return;
+  fetch('/api/skills').then(r=>r.json()).then(d=>{
+    box.innerHTML = d.items.length ? d.items.map(s=>
+      '<details class="skill"><summary><span>'+esc(s.title||s.name)+'</span>'+
+      '<span class="sk-x" onclick="event.preventDefault();event.stopPropagation();delSkill(\''+esc(s.name)+'\')" title="지우기">×</span></summary>'+
+      '<pre class="skillbody">'+esc(s.body.slice(0,1600))+'</pre></details>'
+    ).join('') : '<div class="card-m dim">아직 없어요. 자주 하는 일의 요령을 적어 두면 맥클이 그 일을 할 때 참고합니다.</div>';
+  }).catch(()=>{ box.innerHTML='<div class="card-m dim">불러오지 못했어요.</div>'; });
+}
+function delSkill(name){
+  if(!confirm('이 절차를 지울까요?')) return;
+  fetch('/api/skills/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({name})}).then(()=>{toast('지웠어요');loadSkills();});
+}
+function skillForm(){
+  const box=document.getElementById('skills-box');
+  if(!box) return;
+  box.innerHTML =
+    '<div class="field"><label>이름</label><input id="sk-name" placeholder="예: naver_mail_orders"></div>'+
+    '<div class="field"><label>내용</label><textarea id="sk-body" style="min-height:140px;line-height:1.6" '+
+      'placeholder="이 사이트에서 이 일을 할 때 이렇게 한다&#10;- 메일함 목록에서 …"></textarea></div>'+
+    '<div class="btn-row"><button class="btn primary" style="flex:1;margin-top:0" onclick="saveSkill()">저장</button>'+
+    '<button class="btn ghost" onclick="loadSkills()">취소</button></div>';
+  document.getElementById('sk-name').focus();
+}
+function saveSkill(){
+  const n=document.getElementById('sk-name').value.trim();
+  const b=document.getElementById('sk-body').value.trim();
+  if(!n||!b){toast('이름과 내용을 적어 주세요');return;}
+  fetch('/api/skills',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({name:n,body:'# '+n.replace(/_/g,' ')+'\n\n'+b})})
+    .then(()=>{toast('절차를 저장했어요');loadSkills();});
+}
+function clearChat(){
+  if(!confirm('대화 기록을 모두 지울까요?\n기억은 지워지지 않습니다.'))return;
+  fetch('/clear',{method:'POST'}).then(()=>{toast('대화 기록을 지웠어요');go('chat');});
+}
+function delLogin(service,account){
+  if(!confirm(service+' 로그인 정보를 키체인에서 지울까요?'))return;
+  fetch('/api/cred/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({service,account})}).then(()=>{toast('지웠어요');loadSettings();});
+}
+
+/* ---------- 작업 중 화면 미리보기 ---------- */
+let peekTimer=null;
+function setPeek(on){
+  const box=document.getElementById('livepeek');
+  const img=document.getElementById('livepeek-img');
+  if(!box||!img) return;
+  if(on){
+    if(box.hidden){ box.hidden=false; }
+    if(!peekTimer){
+      const tick=()=>{ img.src='/shot.png?t='+Date.now(); };
+      tick(); peekTimer=setInterval(tick,2500);
+    }
+  } else {
+    box.hidden=true; box.classList.remove('big');
+    if(peekTimer){ clearInterval(peekTimer); peekTimer=null; }
+  }
+  if(typeof syncJumpBtn==='function'){
+    syncJumpBtn();
+    requestAnimationFrame(syncJumpBtn);
+    setTimeout(syncJumpBtn,220);
+  }
+}
+if(document.getElementById('livepeek-toggle')){
+  document.getElementById('livepeek-toggle').onclick=()=>{
+    document.getElementById('livepeek').classList.toggle('big');
+  };
+}
+
+/* ---------- 주기 확인 ---------- */
+let netDown=false;
+function setNet(ok){
+  if(ok===netDown) return;
+  netDown=ok;
+  const b=document.getElementById('offline');
+  if(b) b.classList.toggle('on', ok);
+}
+let lastMsgKey='';
+function msgKey(items){
+  const n=items.length;
+  const l=items[n-1]||{};
+  return n+':'+(l.ts||0)+':'+((l.text||'').length)+':'+(l.done?'1':'0');
+}
+function pollState(){
+  fetch('/api/history?thread='+encodeURIComponent(curThread)).then(r=>{ setNet(false); return r.json(); }).then(h=>{
+    updateBadge(h.unread||0, h.unreadTitles);
+    // 대화 탭을 보고 있는 동안 예약 결과가 도착하면 화면에 바로 그린다.
+    // (보고 있으니 배지도 안 뜨고, 새로고침 전까지 안 보이던 문제)
+    const k=msgKey(h.items||[]);
+    if(k!==lastMsgKey){
+      lastMsgKey=k;
+      if(!h.active && !curJob && chatview.style.display!=='none'){
+        // 위로 올려 읽는 중이면 화면을 끌어내리지 않는다. 바닥 근처였을 때만 따라간다.
+        const wasBottom=nearBottom();
+        loadHistory().then(()=>{
+          if(wasBottom) setTimeout(()=>{ jumpScroll(log.scrollHeight); },350);
+        });
+      }
+    }
+    // 다른 탭을 보고 있어도 새 자동 결과를 알 수 있게
+    // (예약·선제 작업은 진행 카드를 만들지 않는다. 결과만 남는다)
+    // 화면 미리보기는 '작업이 도는 동안' 켠다(카드 상태와 무관하게)
+    // 화면 미리보기는 '브라우저를 실제로 쓰는 작업'에만 띄운다.
+    setPeek(!!h.active && !!h.browser && chatview.style.display!=='none');
+    if(h.active && !curJob && !h.auto && chatview.style.display!=='none'){
+      attachJob(h.active, h.progress||[]);
+    }
+    if(!h.active && curJob){
+      // 작업이 끝났는데 화면이 못 받았으면 다시 그린다
+      setTimeout(()=>{ if(chatview.style.display!=='none') loadHistory(); }, 800);
+    }
+  }).catch(()=>{ setNet(true); });
+}
+setInterval(pollState, 7000);
+/* ---------- 맨 아래로 버튼 ---------- */
+function syncJumpBtn(){
+  const btn=document.getElementById('jumpbottom');
+  if(!btn) return;
+  const show = !nearBottom() && chatview.style.display!=='none';
+  btn.hidden=!show;
+  /* 입력창(과 미리보기 패널) 바로 위 오른쪽에 앉힌다.
+     오른쪽 탭 레일과 겹치지 않게 입력창의 오른쪽 끝을 기준으로 삼는다. */
+  const peek=document.getElementById('livepeek');
+  const comp=document.getElementById('composer');
+  const peekOn = peek && !peek.hasAttribute('hidden');
+  const cr = comp ? comp.getBoundingClientRect() : null;
+  let bottom = cr ? (window.innerHeight - cr.top + 10) : 96;
+  if(peekOn && peek) bottom += peek.offsetHeight + 4;
+  bottom = Math.min(bottom, window.innerHeight - 96);
+  btn.style.bottom=Math.round(Math.max(12,bottom))+'px';
+  if(cr){
+    const right = Math.max(12, window.innerWidth - cr.right + 10);
+    btn.style.right=Math.round(right)+'px';
+  }
+}
+if(document.getElementById('jumpbottom')){
+  document.getElementById('jumpbottom').onclick=()=>{
+    jumpScroll(log.scrollHeight);
+    setTimeout(()=>{ jumpScroll(log.scrollHeight); syncJumpBtn(); },180);
+  };
+}
+
+/* ★사용자가 직접 손대면 복원을 즉시 양보한다.
+   안 그러면 몇 초 동안 내 손짓을 무시하고 제자리로 되돌린다. */
+['touchstart','pointerdown','wheel','keydown'].forEach(ev=>{
+  document.addEventListener(ev,()=>{ if(logRestoreTimer) cancelRestore(); },{passive:true,capture:true});
+});
+
+/* 스크롤할 때마다 읽던 자리를 남긴다(앱을 다녀와도 그 자리로) */
+if(log){
+  log.addEventListener('scroll',()=>{
+    saveLogTop(false); syncJumpBtn();
+    // 맨 위에 닿으면 예전 대화를 한 묶음 더 붙인다
+    if(log.scrollTop<90 && HIST_TOP && HIST_TOP.isConnected && !HIST_LOADING) loadOlder();
+  },{passive:true});
+}
+window.addEventListener('pagehide',()=>saveLogTop(true));
+window.addEventListener('beforeunload',()=>saveLogTop(true));
+/* bfcache 에서 되살아난 경우(폰에서 앱 다녀올 때 흔하다) */
+window.addEventListener('pageshow',()=>{
+  if(curTab!=='chat') return;
+  if(chatview.style.display==='none') return;
+  restoreLogTop(2600);
+});
+
+/* 화면을 떠날 때 위치를 남기고, 돌아오면 그 자리로 되돌린다. */
+let resumeTop=null;
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'){
+    try{ resumeTop={top:log.scrollTop, bottom:nearBottom()}; }catch(e){ resumeTop=null; }
+    saveLogTop(true);
+    return;
+  }
+  pollState();
+  if(!resumeTop) return;
+  const was=resumeTop; resumeTop=null;
+  const restore=()=>{
+    if(chatview.style.display==='none') return;
+    if(was.bottom) jumpScroll(log.scrollHeight);
+    else jumpScroll(was.top);
+  };
+  requestAnimationFrame(()=>{ restore(); requestAnimationFrame(restore); });
+  setTimeout(restore,350);
+});
+
+
+/* ---------- 서랍(메뉴·사이드 채팅·미니앱) ---------- */
+const drawer=document.getElementById('drawer');
+function openDrawer(){
+  drawer.classList.add('on');
+  drawer.setAttribute('aria-hidden','false');
+  loadDrawer();
+}
+function closeDrawer(){
+  drawer.classList.remove('on');
+  drawer.setAttribute('aria-hidden','true');
+}
+document.getElementById('menu-btn').onclick=openDrawer;
+document.getElementById('drawer-close').onclick=closeDrawer;
+document.getElementById('drawer-bg').onclick=closeDrawer;
+document.getElementById('dw-main').onclick=()=>{
+  closeDrawer(); go('chat'); setThread('main','기본 채팅');
+};
+document.getElementById('dw-appmake').onclick=()=>{
+  closeDrawer(); go('app');
+  setTimeout(()=>{ const r=document.getElementById('appreq'); if(r) r.focus(); },240);
+};
+document.getElementById('dw-newthread').onclick=()=>newThread();
+
+function loadDrawer(){
+  // 미니앱 목록
+  fetch('/api/apps').then(r=>r.json()).then(d=>{
+    const host=document.getElementById('dw-apps');
+    if(!host) return;
+    const apps=d.apps||[];
+    if(!apps.length){ host.innerHTML=''; return; }
+    host.innerHTML='';
+    apps.forEach(a=>{
+      const b=el('button','dw-item');
+      b.innerHTML='<span class="dw-ico">'+esc(a.icon||'🧩')+'</span>'+
+        '<span class="dw-t">'+esc(a.title||a.slug)+'</span>';
+      b.onclick=()=>{ closeDrawer(); openApp(a); };
+      host.appendChild(b);
+    });
+  }).catch(()=>{});
+  // 사이드 채팅 목록
+  fetch('/api/threads').then(r=>r.json()).then(d=>{
+    const host=document.getElementById('dw-threads');
+    if(!host) return;
+    const ts=d.threads||[];
+    if(!ts.length){ host.innerHTML='<div class="dw-empty">아직 사이드 채팅이 없어요.</div>'; return; }
+    host.innerHTML='';
+    ts.forEach(t=>{
+      const row=el('div','dw-item'+(t.slug===curThread?' on':''));
+      row.setAttribute('role','button');
+      row.innerHTML='<span class="dw-ico">🗂</span>'+
+        '<span class="dw-t">'+esc(t.title||'사이드 채팅')+
+        '<small>'+esc(dayLabel(t.updated))+' · '+t.count+'개</small></span>';
+      row.onclick=()=>{ closeDrawer(); go('chat'); setThread(t.slug,t.title); };
+      const rn=el('button','dw-x dw-ren');
+      rn.setAttribute('aria-label','이름 바꾸기');
+      rn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10a2.5 2.5 0 0 0-3.5-3.5L4.5 16.5V20z"/></svg>';
+      rn.onclick=(e)=>{ e.stopPropagation();
+        const v=prompt('대화 이름', t.title||'사이드 채팅');
+        if(v===null) return;
+        fetch('/api/threads/rename',{method:'POST',
+          headers:{'Content-Type':'application/x-www-form-urlencoded'},
+          body:new URLSearchParams({slug:t.slug,title:v.trim()||t.title})})
+        .then(r=>r.json()).then(()=>{
+          if(curThread===t.slug){ curThreadTitle=v.trim()||t.title; renderThreadBar(); }
+          loadDrawer();
+        }).catch(()=>toast('바꾸지 못했어요'));
+      };
+      row.appendChild(rn);
+      const x=el('button','dw-x');
+      x.setAttribute('aria-label','이 대화 지우기');
+      x.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      x.onclick=(e)=>{ e.stopPropagation();
+        if(!confirm('「'+(t.title||'사이드 채팅')+'」 대화를 지울까요?')) return;
+        fetch('/api/threads/delete',{method:'POST',
+          headers:{'Content-Type':'application/x-www-form-urlencoded'},
+          body:new URLSearchParams({slug:t.slug})})
+        .then(r=>r.json()).then(()=>{
+          if(curThread===t.slug) setThread('main','기본 채팅');
+          loadDrawer(); toast('지웠어요');
+        }).catch(()=>toast('지우지 못했어요'));
+      };
+      row.appendChild(x);
+      host.appendChild(row);
+    });
+  }).catch(()=>{});
+}
+
+function newThread(){
+  const title='새 대화';
+  fetch('/api/threads/new',{method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({title})})
+  .then(r=>r.json()).then(j=>{
+    if(!j.ok){ toast('만들지 못했어요'); return; }
+    closeDrawer(); go('chat'); setThread(j.thread.slug, j.thread.title);
+    setTimeout(()=>{ if(goalEl) goalEl.focus(); },260);
+  }).catch(()=>toast('맥클에 닿지 못했어요'));
+}
+
+/* ---------- 테마 ---------- */
+function applyTheme(v){
+  if(v==='dark'||v==='light') document.documentElement.setAttribute('data-theme',v);
+  else document.documentElement.removeAttribute('data-theme');
+  try{localStorage.setItem('theme',v||'auto');}catch(e){}
+  syncThemeColor();
+}
+function syncThemeColor(){
+  const m=document.querySelector('meta[name=theme-color]');
+  if(!m) return;
+  const dark = document.documentElement.getAttribute('data-theme')==='dark'
+    || (!document.documentElement.getAttribute('data-theme')
+        && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const pk=document.documentElement.getAttribute('data-skin')==='pickle';
+  m.setAttribute('content', pk ? (dark ? '#0f141c' : '#f4f7fb') : (dark ? '#121110' : '#f5f3ef'));
+}
+function curTheme(){try{return localStorage.getItem('theme')||'auto';}catch(e){return 'auto';}}
+const MACCLE_MARK='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.4" fill="var(--bg)"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="var(--bg)" stroke-width="1.6" opacity=".55"/></svg>';
+const PICKLE_MARK='<svg viewBox="0 0 28 28"><rect x="2" y="2" width="24" height="24" rx="7" fill="#5cb8ff"/><rect x="7.5" y="7.5" width="13" height="13" rx="3" fill="#ffffff" opacity=".28"/><circle cx="11" cy="13.5" r="1.7" fill="#0f172a"/><circle cx="17" cy="13.5" r="1.7" fill="#0f172a"/><path d="M11.5 17.2c1.4 1.1 3.6 1.1 5 0" fill="none" stroke="#0f172a" stroke-width="1.6" stroke-linecap="round"/></svg>';
+function curSkin(){try{return localStorage.getItem('skin')||'maccle';}catch(e){return 'maccle';}}
+function applySkin(v){
+  const skin=(v==='pickle')?'pickle':'maccle';
+  if(skin==='pickle') document.documentElement.setAttribute('data-skin','pickle');
+  else document.documentElement.removeAttribute('data-skin');
+  try{localStorage.setItem('skin',skin);}catch(e){}
+  const mk=document.querySelector('.brand .mark');
+  if(mk) mk.innerHTML=(skin==='pickle')?PICKLE_MARK:MACCLE_MARK;
+  syncSkinColor();
+}
+function setSkin(v){applySkin(v);toast(v==='pickle'?'피클 테마를 적용했어요':'맥클 테마를 적용했어요');loadSettings();}
+function syncSkinColor(){
+  const m=document.querySelector('meta[name=theme-color]');
+  if(!m) return;
+  const dark = document.documentElement.getAttribute('data-theme')==='dark'
+    || (!document.documentElement.getAttribute('data-theme')
+        && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const pk = document.documentElement.getAttribute('data-skin')==='pickle';
+  m.setAttribute('content', pk ? (dark ? '#0f141c' : '#f4f7fb') : (dark ? '#121110' : '#f5f3ef'));
+}
+function setTheme(v){applyTheme(v);toast(v==='auto'?'기기 설정을 따릅니다':(v==='dark'?'어두운 화면':'밝은 화면'));loadSettings();}
+
+/* ---------- 시작 ---------- */
+loadModelChip();
+try{applySkin(localStorage.getItem('skin')||'maccle');applyTheme(localStorage.getItem('theme')||'auto');}catch(e){}
+if(window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',syncThemeColor);
+/* 새로고침 뒤에는 보던 탭으로 돌아간다 */
+go(curTab||'chat');
+setThread(curThread, curThread==='main'?'기본 채팅':'');
+window.addEventListener('beforeunload',()=>{if(stream)stream.close();});
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return PAGE
+
+
+@app.get("/api/history")
+def api_history(thread: str = "main"):
+    thread = thread or "main"
+    msgs = store.read_messages(300, thread=thread)
+    act = active_job()
+    wait = waiting_job()
+    # 사람 차례를 기다리는 작업은 '진행 중'이 아니다.
+    # 진행 카드를 띄우면 사용자가 계속 돌고 있는 줄 알고 기다린다.
+    paused = bool(wait) and wait.get("id") == act
+    prog = []
+    if act:
+        prog = [e for e in job_events(act) if e.get("kind") == "step"]
+        if not paused and not any(m.get("job") == act for m in msgs):
+            msgs.append({"role": "assistant", "text": "생각 중…", "job": act,
+                         "thread": thread, "ts": time.time()})
+    run = running_info()
+    # 로그인 카드는 "지금 그 작업이 실제로 기다리고 있을 때"만 띄운다.
+    # 대기 작업이 사라졌는데 카드만 남으면 화면이 영원히 '입력 필요'가 된다.
+    need_cred = None
+    wait_svc = (wait or {}).get("service") or ""
+    for f in sorted(HANDOFF.glob("cred-*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        svc = d.get("service") or f.stem.replace("cred-", "")
+        if wait and (svc == wait_svc or not wait_svc):
+            need_cred = d
+            break
+        # 짧은 유예(2분) 안의 요청만 살려 둔다. 그 뒤엔 대기 작업이 없으면 정리.
+        try:
+            if time.time() - f.stat().st_mtime > 120:
+                f.unlink()
+        except Exception:
+            pass
+    if paused:
+        # 대기 중인 작업의 말풍선이 "생각 중…"으로 남아 있으면 오해를 준다
+        for m in msgs:
+            if m.get("job") == act and not m.get("done") and \
+                    (m.get("text") or "").strip() in ("생각 중…", "생각 중..."):
+                m["text"] = "사람의 입력을 기다리고 있어요."
+    unread = [m for m in msgs if m.get("unread")]
+    return {"items": msgs, "thread": thread,
+            "active": None if paused else act,
+            "pausedJob": act if paused else None,
+            "progress": [] if paused else prog,
+            "unread": len(unread),
+            "unreadTitles": [{"title": m.get("title") or "",
+                              "origin": m.get("origin") or ""} for m in unread[-5:]],
+            "handoff": pending_handoff(), "needCred": need_cred,
+            "waiting": wait, "keyOk": has_key(),
+            "running": bool(run and run.get("alive")),
+            "auto": bool((run or {}).get("auto")),
+            "step": (run or {}).get("step"), "note": (run or {}).get("note"),
+            # 화면 미리보기는 브라우저를 실제로 건드린 작업에만 띄운다
+            "browser": bool((run or {}).get("browser"))}
+
+
+@app.get("/api/local_memory")
+def api_local_memory():
+    """로컬 모델에 들어가는 짧은 기억. 직접 고칠 수 있게 보여 준다."""
+    return {"text": store.read_local_memory(),
+            "custom": store.has_local_memory(),
+            "auto": store.auto_compact_memory(),
+            "fullLen": len(store.read_memory())}
+
+
+@app.post("/api/local_memory")
+def api_local_memory_save(text: str = Form(default=""), reset: str = Form(default="")):
+    if reset:
+        try:
+            store.LOCALMEM.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return {"ok": True, "text": store.read_local_memory(), "custom": False}
+    store.write_local_memory(text)
+    return {"ok": True, "text": store.read_local_memory(), "custom": True}
+
+
+@app.get("/api/memory")
+def api_memory():
+    return {"memory": store.read_memory(), "persona": store.read_persona()}
+
+
+@app.post("/api/memory")
+def api_memory_save(memory: str = Form(...)):
+    store.write_memory(memory)
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/persona")
+def api_persona_save(persona: str = Form(...)):
+    store.write_persona(persona)
+    return JSONResponse({"ok": True})
+
+
+PROACTIVE = AGENT / "proactive.json"
+
+
+@app.get("/api/goals")
+def api_goals():
+    items = store.read_goals()
+    pro = []
+    if PROACTIVE.exists():
+        try:
+            pro = json.loads(PROACTIVE.read_text()).get("rules", [])
+        except Exception:
+            pro = []
+    return {"items": items, "proactive": pro}
+
+
+@app.get("/api/goals/one")
+def api_goal_one(id: str):
+    body = store.read_goal(id)
+    title, state, active = id, "", True
+    for ln in body.splitlines():
+        low = ln.strip().lower()
+        if low.startswith("title:"):
+            title = ln.split(":", 1)[1].strip()
+        elif low.startswith("state:"):
+            state = ln.split(":", 1)[1].strip()
+        elif low.startswith("active:"):
+            active = ln.split(":", 1)[1].strip().lower() not in ("false", "0", "no")
+    return {"id": id, "title": title, "state": state, "active": active}
+
+
+@app.post("/api/goals")
+def api_goal_add(title: str = Form(...), state: str = Form(default="")):
+    gid = "g-" + time.strftime("%m%d%H%M%S")
+    store.write_goal(gid, title, state, True)
+    return JSONResponse({"ok": True, "id": gid})
+
+
+@app.post("/api/goals/update")
+def api_goal_update(id: str = Form(...), title: str = Form(default=""),
+                    state: str = Form(default=""), active: str = Form(default="1")):
+    store.write_goal(id, title or id, state, active not in ("0", "false"))
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/goals/note")
+def api_goal_note(id: str = Form(...), text: str = Form(...)):
+    ok = store.add_goal_note(id, text)
+    return JSONResponse({"ok": ok})
+
+
+@app.post("/api/goals/toggle")
+def api_goal_toggle(id: str = Form(...)):
+    d = api_goal_one(id)
+    store.write_goal(id, d["title"], d["state"], not d["active"])
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/goals/delete")
+def api_goal_delete(id: str = Form(...)):
+    return JSONResponse({"ok": store.delete_goal(id)})
+
+
+def _pro_load():
+    if PROACTIVE.exists():
+        try:
+            return json.loads(PROACTIVE.read_text())
+        except Exception:
+            pass
+    return {"rules": []}
+
+
+@app.post("/api/proactive")
+def api_proactive_add(type: str = Form(...), title: str = Form(default=""),
+                      url: str = Form(default=""), every: str = Form(default="30"),
+                      goal: str = Form(default=""), at: str = Form(default="08:00")):
+    d = _pro_load()
+    rid = ("w-" if type == "watch" else "d-") + time.strftime("%m%d%H%M%S")
+    rule = {"id": rid, "type": type, "title": title or rid, "enabled": True,
+            "last_run": None}
+    if type == "watch":
+        rule.update({"url": url, "every_minutes": int(every or 30),
+                     "goal": goal or f"{url} 에서 바뀐 내용을 확인해서 알려줘",
+                     "selector": "body", "last_hash": None})
+    else:
+        rule.update({"at": at or "08:00"})
+    d.setdefault("rules", []).append(rule)
+    PROACTIVE.write_text(json.dumps(d, ensure_ascii=False, indent=2))
+    return JSONResponse({"ok": True, "id": rid})
+
+
+@app.post("/api/proactive/delete")
+def api_proactive_delete(id: str = Form(...)):
+    d = _pro_load()
+    before = len(d.get("rules", []))
+    d["rules"] = [r for r in d.get("rules", []) if r.get("id") != id]
+    PROACTIVE.write_text(json.dumps(d, ensure_ascii=False, indent=2))
+    return JSONResponse({"ok": len(d["rules"]) < before})
+
+
+@app.get("/api/schedules")
+def api_schedules():
+    items = []
+    for f in sorted(SCHED.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+            d["id"] = d.get("id") or f.stem
+            items.append(d)
+        except Exception:
+            pass
+    return {"items": items}
+
+
+@app.post("/api/schedules")
+def api_schedule_add(title: str = Form(default=""), goal: str = Form(...),
+                     at: str = Form(default=""), once: str = Form(default=""),
+                     days: str = Form(default=""), every: str = Form(default=""),
+                     from_: str = Form(default="", alias="from"),
+                     until: str = Form(default="")):
+    sid = "sch-" + time.strftime("%m%d%H%M%S")
+    data = {"id": sid, "title": title or goal[:20], "goal": goal,
+            "model": DEFAULT_MODEL, "enabled": True, "last_run": None}
+    if once.strip():
+        data["once"] = once.strip()
+    elif every.strip().isdigit() and int(every) > 0:
+        data["every"] = int(every)
+        data["from"] = from_.strip() or at.strip() or "08:00"
+        if until.strip():
+            data["until"] = until.strip()
+        dl = [int(x) for x in days.split(",") if x.strip().isdigit()]
+        if dl and len(dl) < 7:
+            data["days"] = sorted(dl)
+    else:
+        data["at"] = at.strip() or "08:00"
+        dl = [int(x) for x in days.split(",") if x.strip().isdigit()]
+        if dl and len(dl) < 7:
+            data["days"] = sorted(dl)
+    (SCHED / f"{sid}.json").write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    return JSONResponse({"ok": True, "id": sid})
+
+
+@app.post("/api/schedules/run")
+def api_schedule_run(id: str = Form(...)):
+    """예약을 기다리지 않고 지금 한 번 실행한다(설정은 그대로)."""
+    f = SCHED / f"{id}.json"
+    if not f.exists():
+        return JSONResponse({"ok": False, "reason": "없는 예약이에요"}, status_code=404)
+    d = json.loads(f.read_text())
+    jid = f"{id}-now-{time.strftime('%H%M%S')}"
+    (QUEUE / f"{jid}.json").write_text(json.dumps({
+        "id": jid, "goal": d["goal"], "model": d.get("model", DEFAULT_MODEL),
+        "max_steps": int(d.get("max_steps", 22)),
+        "scheduled": id, "title": d.get("title", ""),
+    }, ensure_ascii=False))
+    return JSONResponse({"ok": True, "id": jid})
+
+
+@app.post("/api/schedules/update")
+def api_schedule_update(id: str = Form(...), title: str = Form(default=""),
+                        goal: str = Form(default=""), at: str = Form(default=""),
+                        once: str = Form(default=""), days: str = Form(default=""),
+                        every: str = Form(default=""),
+                        from_: str = Form(default="", alias="from"),
+                        until: str = Form(default="")):
+    f = SCHED / f"{id}.json"
+    if not f.exists():
+        return JSONResponse({"ok": False, "reason": "없는 예약이에요"}, status_code=404)
+    d = json.loads(f.read_text())
+    if title.strip():
+        d["title"] = title.strip()
+    if goal.strip():
+        d["goal"] = goal.strip()
+    d.pop("once", None)
+    d.pop("days", None)
+    if once.strip():
+        d["once"] = once.strip()
+        d.pop("at", None)
+        for k in ("every", "from", "until"):
+            d.pop(k, None)
+    elif every.strip().isdigit() and int(every) > 0:
+        # 반복 예약은 반복 설정을 그대로 유지한다(말없이 지우지 않는다).
+        d["every"] = int(every)
+        d["from"] = from_.strip() or at.strip() or d.get("from") or "08:00"
+        if until.strip():
+            d["until"] = until.strip()
+        d.pop("at", None)
+        dl = [int(x) for x in days.split(",") if x.strip().isdigit()]
+        if dl and len(dl) < 7:
+            d["days"] = sorted(dl)
+        else:
+            d.pop("days", None)
+    else:
+        for k in ("every", "from", "until"):
+            d.pop(k, None)
+        d["at"] = at.strip() or d.get("at") or "08:00"
+        dl = [int(x) for x in days.split(",") if x.strip().isdigit()]
+        if dl and len(dl) < 7:
+            d["days"] = sorted(dl)
+    f.write_text(json.dumps(d, ensure_ascii=False, indent=2))
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/schedules/toggle")
+def api_schedule_toggle(id: str = Form(...)):
+    f = SCHED / f"{id}.json"
+    if f.exists():
+        d = json.loads(f.read_text())
+        d["enabled"] = not d.get("enabled", True)
+        f.write_text(json.dumps(d, ensure_ascii=False, indent=2))
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/schedules/delete")
+def api_schedule_delete(id: str = Form(...)):
+    f = SCHED / f"{id}.json"
+    if f.exists():
+        f.unlink()
+    return JSONResponse({"ok": True})
+
+
+@app.get("/api/skills")
+def api_skills():
+    items = []
+    for f in sorted(SKILLS.glob("*.md")):
+        body = f.read_text()
+        title = ""
+        for ln in body.splitlines():
+            if ln.startswith("# "):
+                title = ln[2:].strip()
+                break
+        items.append({"name": f.stem, "title": title or f.stem.replace("_", " "),
+                      "body": body[:4000]})
+    return {"items": items}
+
+
+@app.post("/api/skills/delete")
+def api_skill_delete(name: str = Form(...)):
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in "-_")
+    f = SKILLS / f"{safe}.md"
+    if f.exists():
+        f.unlink()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/skills")
+def api_skill_save(name: str = Form(...), body: str = Form(...)):
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in "-_") or "skill"
+    (SKILLS / f"{safe}.md").write_text(body)
+    return JSONResponse({"ok": True, "name": safe})
+
+
+@app.get("/api/services")
+def api_services():
+    """연결된 서비스 — 지금 실제로 통하는지 확인한 결과."""
+    try:
+        return JSONResponse(services.list_services())
+    except Exception as e:
+        return JSONResponse({"services": [], "ok_count": 0, "total": 0,
+                             "reason": str(e)[:120]}, status_code=500)
+
+
+def read_engine():
+    """지금 어느 엔진으로 도는지. 없으면 API(제미나이)가 기본이다."""
+    try:
+        d = json.loads(ENGINE.read_text())
+    except Exception:
+        d = {}
+    mode = d.get("mode") or "api"
+    if mode not in ("api", "local"):
+        mode = "api"
+    return {"mode": mode, "model": d.get("model") or "",
+            "apiModel": d.get("apiModel") or DEFAULT_MODEL}
+
+
+def save_engine(mode, model, api_model=None):
+    ENGINE.parent.mkdir(parents=True, exist_ok=True)
+    cur = read_engine()
+    ENGINE.write_text(json.dumps(
+        {"mode": mode,
+         "model": model,
+         "apiModel": api_model if api_model is not None else cur["apiModel"]},
+        ensure_ascii=False))
+
+
+def _save_api_model(name):
+    cur = read_engine()
+    save_engine(cur["mode"], cur["model"], api_model=name)
+
+
+# 제미나이 API 로 실제 쓸 수 있는 글자 모델을 받아 온다.
+# 그림·음성·검색 전용 모델은 맥클 일에 못 쓰므로 뺀다.
+_API_SKIP = ("image", "tts", "lyria", "transcribe", "robotics",
+             "computer-use", "deep-research", "nano-banana")
+_API_CACHE = {"ts": 0, "models": []}
+
+
+def api_models():
+    """키로 조회한 제미나이 모델 목록. 10분 캐시."""
+    import re as _re
+    import time as _time
+    if _API_CACHE["models"] and _time.time() - _API_CACHE["ts"] < 600:
+        return _API_CACHE["models"]
+    if not has_key():
+        return []
+    try:
+        import httpx
+        key = (SECRETS / "gemini.key").read_text().strip()
+        r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models",
+                      params={"key": key, "pageSize": 200}, timeout=12)
+        r.raise_for_status()
+        out = []
+        for m in (r.json().get("models") or []):
+            name = (m.get("name") or "").replace("models/", "")
+            if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                continue
+            if any(k in name for k in _API_SKIP):
+                continue
+            out.append({"name": name,
+                        "label": m.get("displayName") or name,
+                        "ctx": m.get("inputTokenLimit") or 0})
+        # 이름이 길수록 새 모델인 경우가 많다. 최신을 위에 두고 2.5 같은 구형은 뒤로.
+        out.sort(key=lambda x: (x["name"].startswith("gemini-2"), x["name"]))
+        _API_CACHE.update({"ts": _time.time(), "models": out})
+        return out
+    except Exception:
+        return _API_CACHE["models"]
+
+
+def local_models():
+    """이 맥에 실제로 받아 둔 ollama 모델. 없으면 빈 목록."""
+    try:
+        import httpx
+        r = httpx.get(f"{OLLAMA}/api/tags", timeout=6)
+        r.raise_for_status()
+        out = []
+        for m in (r.json().get("models") or []):
+            det = m.get("details") or {}
+            caps = m.get("capabilities") or []
+            out.append({
+                "name": m.get("name"),
+                "params": det.get("parameter_size") or "",
+                "sizeGb": round((m.get("size") or 0) / 1e9, 1),
+                # 도구(함수 호출)를 쓸 수 있어야 맥클 일을 맡길 수 있다
+                "tools": ("tools" in caps) if caps else True,
+            })
+        out.sort(key=lambda x: (not x["tools"], x["name"] or ""))
+        return out
+    except Exception:
+        return []
+
+
+@app.get("/api/engine")
+def api_engine():
+    eng = read_engine()
+    models = local_models()
+    apis = api_models()
+    # 저장된 모델이 지워졌으면 첫 번째 쓸 만한 것으로 보여 준다
+    if eng["mode"] == "local" and models:
+        if not any(m["name"] == eng["model"] for m in models):
+            eng["model"] = models[0]["name"]
+    if eng["mode"] == "api" and apis:
+        if not eng["apiModel"]:
+            eng["apiModel"] = DEFAULT_MODEL
+    return {"engine": eng, "local": models, "api": apis,
+            "ollamaOk": bool(models)}
+
+
+@app.post("/api/engine")
+def api_engine_set(mode: str = Form(...), model: str = Form(default=""),
+                   apiModel: str = Form(default="")):
+    """고른 엔진을 저장한다. 화면에서 '적용'을 눌렀을 때만 불린다."""
+    if mode not in ("api", "local"):
+        return JSONResponse({"ok": False, "error": "mode"}, status_code=400)
+
+    cur = read_engine()
+    pick_api = apiModel or cur.get("apiModel") or DEFAULT_MODEL
+    if pick_api:
+        names = [m["name"] for m in api_models()]
+        if names and pick_api not in names:
+            return JSONResponse({"ok": False, "error": "없는 API 모델이에요."},
+                                status_code=400)
+
+    pick_local = model or cur.get("model") or ""
+    if mode == "local":
+        names = [m["name"] for m in local_models()]
+        if not names:
+            return JSONResponse({"ok": False,
+                                 "error": "이 맥에 설치된 로컬 모델이 없어요."},
+                                status_code=400)
+        if pick_local and pick_local not in names:
+            return JSONResponse({"ok": False, "error": "없는 모델이에요."},
+                                status_code=400)
+        if not pick_local:
+            pick_local = names[0]
+
+    save_engine(mode, pick_local, api_model=pick_api)
+    if mode == "local":
+        # 첫 작업이 모델 올리는 시간에 걸려 죽지 않게 미리 메모리에 올려 둔다
+        threading.Thread(target=warm_model, args=(pick_local,), daemon=True).start()
+    return {"ok": True, "engine": read_engine()}
+
+
+def warm_model(model):
+    """모델을 미리 올려 둔다. 실패해도 조용히 넘어간다(다음 호출이 다시 시도)."""
+    try:
+        import httpx
+        with httpx.Client(timeout=httpx.Timeout(900.0, connect=10.0)) as c:
+            c.post(f"{OLLAMA}/api/generate",
+                   json={"model": model, "prompt": "", "keep_alive": "15m"})
+    except Exception:
+        pass
+
+
+@app.get("/api/settings")
+def api_settings():
+    logins = []
+    for it in secure_store.list_services():
+        if it.get("service"):
+            logins.append({"service": it["service"], "account": it.get("account", "")})
+    return {"keyOk": has_key(), "msgCount": len(store.read_messages(99999)),
+            "logins": logins}
+
+
+@app.post("/api/cred")
+def api_cred(service: str = Form(...), username: str = Form(default=""),
+             password: str = Form(...)):
+    svc = "".join(c for c in service.strip().lower() if c.isalnum() or c in "-_.")
+    ok = secure_store.save(svc, username.strip(), password)
+    mail_info = None
+    try:
+        import mailclient
+        if ok and svc in mailclient.PROVIDERS and "@" in (username or ""):
+            mail_info = mailclient.add_account(svc, username.strip(), password)
+    except Exception as e:
+        mail_info = {"error": "%s: %s" % (type(e).__name__, str(e)[:120])}
+    del password
+    # 대기 중인 요청 파일 정리 + 그 서비스 작업 재개
+    for f in HANDOFF.glob(f"cred-{svc}.json"):
+        try:
+            f.unlink()
+        except Exception:
+            pass
+    resumed = resume_waiting(("cred",), service=svc)
+    # 메일을 둘 다 쓰기로 했으면, 하나 넣은 뒤 다음 메일 카드를 이어서 띄운다.
+    next_cred = None
+    try:
+        import mailclient
+        if ok and mail_info and not mail_info.get("error"):
+            have = {a["service"] for a in mailclient.accounts()}
+            for nxt in ("naver", "gmail"):
+                if nxt != svc and nxt not in have:
+                    next_cred = {"service": nxt,
+                                 "reason": "메일함을 읽으려면 앱 비밀번호가 필요해요."}
+                    break
+    except Exception:
+        pass
+    return JSONResponse({"ok": bool(ok), "resumed": resumed, "mail": mail_info,
+                         "next_cred": next_cred})
+
+
+@app.post("/api/cred/skip")
+def api_cred_skip(service: str = Form(...)):
+    """로그인 요청을 나중으로 미룬다(카드만 닫고 대기 작업은 정리)."""
+    svc = "".join(c for c in service.strip().lower() if c.isalnum() or c in "-_.")
+    for f in HANDOFF.glob(f"cred-{svc}.json"):
+        try:
+            f.unlink()
+        except Exception:
+            pass
+    for f in WAITING.glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+            if d.get("kind") == "need_login" and (d.get("service") or "") == svc:
+                # 미룬 작업이 "생각 중…"으로 남아 계속 도는 것처럼 보이면 안 된다
+                store.update_message(
+                    f.stem, "로그인을 넣지 않아 여기서 멈췄어요. 다시 시키면 이어서 할게요.")
+                f.unlink()
+        except Exception:
+            pass
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/cred/delete")
+def api_cred_delete(service: str = Form(...), account: str = Form(default="")):
+    return JSONResponse({"ok": secure_store.delete(service, account or None)})
+
+
+@app.post("/api/upload")
+async def api_upload(files: list[UploadFile] = File(default=[])):
+    """웹 콘솔에서 사진·PDF·문서를 올린다. 저장한 경로만 돌려준다."""
+    if not files:
+        return JSONResponse({"paths": [], "error": "파일이 없습니다"}, status_code=400)
+    bid, bdir = inbox.new_batch()
+    saved = []
+    for f in files:
+        try:
+            data = await f.read()
+        except Exception:
+            continue
+        if not data:
+            continue
+        if len(data) > 25 * 1024 * 1024:
+            continue
+        p = inbox.save_bytes(bdir, f.filename or "file", data)
+        saved.append(str(p))
+    if not saved:
+        try:
+            bdir.rmdir()
+        except Exception:
+            pass
+        return JSONResponse({"paths": [], "error": "저장된 파일이 없습니다"}, status_code=400)
+    return JSONResponse({"paths": saved, "batch": bid})
+
+
+@app.get("/api/library")
+def api_library():
+    """만든 파일 목록. 최근 것부터."""
+    rows = []
+    libdir = AGENT / "library"
+    libdir.mkdir(parents=True, exist_ok=True)
+    try:
+        for f in libdir.iterdir():
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            st = f.stat()
+            rows.append({"name": f.name, "size": st.st_size,
+                         "ts": st.st_mtime,
+                         "ext": f.suffix.lower().lstrip(".")})
+    except Exception:
+        pass
+    rows.sort(key=lambda r: -r["ts"])
+    return JSONResponse({"items": rows[:200]})
+
+
+@app.get("/out/{name}")
+def out_file(name: str):
+    """만든 문서를 내려받는다. /out 폴더 안의 파일만, 상위 경로로 못 나간다."""
+    from urllib.parse import quote
+    found = None
+    for base in (AGENT / "library", OUT):
+        cand = (base / name).resolve()
+        try:
+            cand.relative_to(base.resolve())
+        except Exception:
+            continue
+        if cand.is_file():
+            found = cand
+            break
+    if not found:
+        return JSONResponse({"error": "파일이 없어요"}, status_code=404)
+    p = found
+    media = {".pdf": "application/pdf",
+             ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+             ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+             ".md": "text/markdown; charset=utf-8",
+             ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+             ".ics": "text/calendar; charset=utf-8",
+             }.get(p.suffix.lower(), "application/octet-stream")
+    return FileResponse(str(p), media_type=media, filename=p.name)
+
+
+@app.get("/api/threads")
+def api_threads():
+    try:
+        return JSONResponse({"ok": True, "threads": store.read_threads()})
+    except Exception as e:
+        return JSONResponse({"ok": False, "threads": [], "reason": str(e)[:120]})
+
+
+@app.post("/api/threads/new")
+def api_thread_new(title: str = Form(default="")):
+    t = store.new_thread(title or "새 대화")
+    return JSONResponse({"ok": True, "thread": t, "threads": store.read_threads()})
+
+
+@app.post("/api/threads/rename")
+def api_thread_rename(slug: str = Form(...), title: str = Form(...)):
+    ok = store.rename_thread(slug, title)
+    return JSONResponse({"ok": ok, "threads": store.read_threads()})
+
+
+@app.post("/api/threads/delete")
+def api_thread_delete(slug: str = Form(...)):
+    ok = store.delete_thread(slug)
+    return JSONResponse({"ok": ok, "threads": store.read_threads()})
+
+
+@app.get("/api/apps")
+def api_apps():
+    """내가 만든 미니앱 목록."""
+    try:
+        return JSONResponse({"ok": True, "apps": miniapps.list_apps()})
+    except Exception as e:
+        return JSONResponse({"ok": False, "apps": [], "reason": str(e)[:120]},
+                            status_code=500)
+
+
+@app.post("/api/apps")
+def api_apps_create(req: str = Form(...), title: str = Form(default="")):
+    """말로 시키면 미니앱을 만들어 저장한다."""
+    try:
+        r = miniapps.generate(req)
+    except Exception as e:
+        return JSONResponse({"ok": False, "reason": str(e)[:160]}, status_code=500)
+    if not r.get("ok"):
+        return JSONResponse(r, status_code=400)
+    return JSONResponse(r)
+
+
+@app.post("/api/apps/delete")
+def api_apps_delete(slug: str = Form(...)):
+    ok = miniapps.delete_app(slug)
+    return JSONResponse({"ok": ok, "apps": miniapps.list_apps()})
+
+
+@app.get("/app/{slug}", response_class=HTMLResponse)
+def mini_app(slug: str):
+    meta = miniapps.get_app(slug)
+    if not meta:
+        return HTMLResponse("<h1>앱을 찾지 못했어요</h1>", status_code=404)
+    return HTMLResponse(miniapps.app_html(slug))
+
+
+@app.get("/api/apps/{slug}/data")
+def api_app_data(slug: str):
+    if not miniapps.get_app(slug):
+        return JSONResponse({"error": "없는 앱"}, status_code=404)
+    return JSONResponse({"data": miniapps.get_data(slug)})
+
+
+@app.post("/api/apps/{slug}/data")
+async def api_app_save(slug: str, request: Request):
+    if not miniapps.get_app(slug):
+        return JSONResponse({"error": "없는 앱"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "잘못된 요청"}, status_code=400)
+    data = body.get("data") if isinstance(body, dict) else None
+    if data is None:
+        return JSONResponse({"error": "저장할 내용이 없어요"}, status_code=400)
+    # 너무 큰 기록은 막는다(폰에서 열어야 하니까)
+    if len(json.dumps(data, ensure_ascii=False)) > 2_000_000:
+        return JSONResponse({"error": "기록이 너무 커요"}, status_code=413)
+    return JSONResponse({"ok": miniapps.set_data(slug, data)})
+
+
+@app.get("/api/ideas")
+def api_ideas(refresh: int = 0):
+    """오늘 맡겨 볼 일 — 준비된 제안 목록.
+
+    새로 만들기(refresh=1)도 여기서 기다리지 않는다. 제미나이 응답이 늦으면
+    화면이 몇 분씩 '불러오는 중'에 묶였기 때문(2026-12-05 신고).
+    지금 있는 목록을 바로 주고, 없으면 뒤에서 만들며 generating=true 로 알린다.
+    """
+    try:
+        d = ideas.load()
+        has = bool(d.get("ideas"))
+        if refresh:
+            ideas.generate_async()
+        elif not has:
+            ideas.generate_async()
+        return JSONResponse({"ok": True, "ideas": d.get("ideas") or [],
+                             "generated_at": d.get("generated_at", 0),
+                             "categories": ideas.CATEGORIES,
+                             "generating": ideas.is_generating()})
+    except Exception as e:
+        return JSONResponse({"ok": False, "ideas": [], "reason": str(e)[:120]},
+                            status_code=500)
+
+
+@app.post("/api/ideas/dismiss")
+def api_ideas_dismiss(id: str = Form(...)):
+    try:
+        d = ideas.dismiss(id)
+        return JSONResponse({"ok": True, "ideas": d.get("ideas") or []})
+    except Exception as e:
+        return JSONResponse({"ok": False, "reason": str(e)[:120]}, status_code=500)
+
+
+@app.post("/task")
+def task(goal: str = Form(...), model: str = Form(default=""), files: str = Form(default=""),
+         thread: str = Form(default="main"), shown: str = Form(default="")):
+    job_id = time.strftime("%H%M%S") + "-" + str(int(time.time() * 1000) % 10000)
+    paths = []
+    if files:
+        try:
+            paths = [str(x) for x in json.loads(files) if x]
+        except Exception:
+            paths = []
+    # 화면에 남길 문구(shown)와 실제 지시문(goal)을 따로 둔다.
+    # 제안 버튼처럼 보이는 글과 보내는 글이 다른 경우 새로고침하면
+    # 저장해 둔 지시문이 그대로 말풍선에 드러나던 문제를 막는다.
+    display = (shown.strip() or goal) + ("\n📎 " + ", ".join(Path(p).name for p in paths) if paths else "")
+    thread = thread or "main"
+    store.append_message("user", display, thread=thread)
+    eng = read_engine()
+    if model:
+        use_model = model
+    elif eng["mode"] == "local" and eng["model"]:
+        use_model = eng["model"]
+    else:
+        use_model = eng.get("apiModel") or DEFAULT_MODEL
+    payload = {"id": job_id, "goal": goal, "model": use_model,
+               "max_steps": 22, "thread": thread}
+    if paths:
+        payload["images"] = paths
+        payload["goal"] = goal + inbox.describe(paths)
+    (QUEUE / f"{job_id}.json").write_text(json.dumps(payload, ensure_ascii=False))
+    # 이미 돌고 있는 작업이 있으면 큐에 쌓여 순서대로 실행된다
+    queued = bool(active_job()) and active_job() != job_id
+    return JSONResponse({"id": job_id, "queued": queued})
+
+
+@app.get("/events/{job_id}")
+async def events(job_id: str, request: Request):
+    async def gen():
+        sent = 0
+        idle = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            evs = job_events(job_id)
+            while sent < len(evs):
+                yield f"data: {json.dumps(evs[sent], ensure_ascii=False)}\n\n"
+                if evs[sent].get("kind") == "done":
+                    return
+                sent += 1
+                idle = 0
+            idle += 1
+            if idle > 1200:
+                return
+            await asyncio.sleep(1)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/cancel")
+def api_cancel():
+    job = active_job()
+    if not job:
+        return JSONResponse({"ok": False, "reason": "진행 중인 작업이 없어요"})
+    STATE.mkdir(parents=True, exist_ok=True)
+    CANCEL.write_text(json.dumps({"job": job, "ts": time.time()}))
+    # 대기 중이던 작업이면 바로 끝낸다
+    w = WAITING / f"{job}.json"
+    if w.exists():
+        try:
+            w.unlink()
+        except Exception:
+            pass
+        store.update_message(job, "요청하신 대로 작업을 멈췄어요.")
+        try:
+            CANCEL.unlink()
+        except Exception:
+            pass
+        return JSONResponse({"ok": True, "job": job, "instant": True})
+    return JSONResponse({"ok": True, "job": job})
+
+
+@app.post("/done")
+def done():
+    (HANDOFF / "done").write_text("1")
+    for f in HANDOFF.glob("req-*.json"):
+        f.unlink()
+    resumed = resume_waiting(("handoff",))
+    return JSONResponse({"ok": True, "resumed": resumed})
+
+
+@app.post("/api/read")
+def api_read():
+    store.mark_read()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/clear")
+def clear(thread: str = Form(default="main")):
+    store.clear_messages(thread or "main")
+    for f in OUT.glob("events-*.jsonl"):
+        f.unlink()
+    return JSONResponse({"ok": True})
+
+
+ICONS = {"icon-180.png": "image/png", "icon-192.png": "image/png",
+         "icon-512.png": "image/png"}
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    data = {
+        "name": "맥클", "short_name": "맥클",
+        "start_url": "/", "display": "standalone",
+        "background_color": "#f5f3ef", "theme_color": "#f5f3ef",
+        "icons": [
+            {"src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png"},
+            {"src": "/icon-512.png?v=2", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        ],
+    }
+    return JSONResponse(data, media_type="application/manifest+json")
+
+
+@app.get("/icon-{name}")
+def icon(name: str):
+    fn = f"icon-{name}"
+    p = Path(__file__).parent / fn
+    if fn not in ICONS or not p.exists():
+        return JSONResponse({"error": "no icon"}, status_code=404)
+    return HTMLResponse(content=p.read_bytes(), media_type=ICONS[fn],
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/shot.png")
+def shot():
+    live = OUT / "live.jpg"
+    if not live.exists():
+        return JSONResponse({"error": "no shot"}, status_code=503)
+    return HTMLResponse(content=live.read_bytes(), media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store"})
+
+
+# ---------- 화면 직접 조작 (사람 차례) ----------
+# 사람이 로그인·인증을 해야 할 때, 맥 앞에 앉을 필요 없이
+# 맥클 화면의 그림을 눌러 그대로 크롬을 조작할 수 있게 한다.
+
+# Playwright 의 sync API 는 asyncio 루프 안에서 부를 수 없다(uvicorn).
+# 그래서 이 일만 전담하는 스레드 하나를 두고, 요청을 큐로 넘겨 처리한다.
+import queue as _queue
+import threading as _threading
+
+_ACT_Q = _queue.Queue()
+_ACT_READY = _threading.Event()
+
+
+def _actor_loop():
+    """에이전트 탭을 잡고, 들어온 조작을 순서대로 실행하는 전담 스레드."""
+    from playwright.sync_api import sync_playwright
+    import browser_page
+    pw = browser = None
+    _ACT_READY.set()
+    while True:
+        job = _ACT_Q.get()
+        if job is None:
+            break
+        kind, payload, box, done = job
+        try:
+            if pw is None:
+                pw = sync_playwright().start()
+            if browser is None or not browser.is_connected():
+                browser_page.ensure_tab()
+                browser = pw.chromium.connect_over_cdp(browser_page.CDP)
+            page = browser_page.get_page(browser)
+            if kind == "click":
+                page.mouse.click(float(payload.get("x", 0)), float(payload.get("y", 0)))
+            elif kind == "type":
+                page.keyboard.type(str(payload.get("text") or ""))
+            elif kind == "key":
+                page.keyboard.press(str(payload.get("key") or "Enter"))
+            elif kind == "scroll":
+                page.mouse.wheel(0, int(payload.get("dy", 500)))
+            elif kind == "goto":
+                page.goto(str(payload.get("url") or ""), wait_until="domcontentloaded",
+                          timeout=45000)
+            elif kind == "url":
+                box["url"] = page.url
+            elif kind == "eval":
+                box["result"] = page.evaluate(str(payload.get("js") or "() => null"))
+            box["ok"] = True
+        except Exception as e:
+            box["ok"] = False
+            box["error"] = f"{type(e).__name__}: {e}"[:300]
+        finally:
+            done.set()
+
+
+_ACTOR = _threading.Thread(target=_actor_loop, daemon=True)
+_ACTOR.start()
+
+
+def _act(kind, payload=None, timeout=60):
+    """전담 스레드에 조작 하나를 맡기고 결과를 기다린다."""
+    box, done = {}, _threading.Event()
+    _ACT_Q.put((kind, payload or {}, box, done))
+    if not done.wait(timeout):
+        return {"ok": False, "error": "timeout"}
+    return box
+
+
+@app.post("/api/interact")
+async def api_interact(request: Request):
+    """화면 좌표를 눌러 크롬을 조작한다. 사람 차례일 때만 허용."""
+    if not (any(HANDOFF.glob("req-*.json")) or any(HANDOFF.glob("cred-*.json"))
+            or any(WAITING.glob("*.json"))):
+        return JSONResponse({"ok": False, "error": "not_waiting"}, status_code=409)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    kind = (body.get("kind") or "click").lower()
+    if kind not in ("click", "type", "key", "scroll", "goto"):
+        return JSONResponse({"ok": False, "error": "unknown kind"}, status_code=400)
+    if kind == "goto" and not str(body.get("url") or "").strip():
+        return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+    r = await run_in_threadpool(_act, kind, body)
+    if not r.get("ok"):
+        return JSONResponse({"ok": False, "error": r.get("error")}, status_code=500)
+    return {"ok": True}
+
+
+# ---------- 본인인증 자동 입력 ----------
+# 간편인증 창은 매번 같은 값을 묻는다(이름·생년월일·휴대폰·전체동의).
+# 사람이 매번 타이핑하지 않도록, 화면에 보이는 칸을 찾아 채운다.
+# 값은 사용자 본인 것만 쓰고, 채팅·기록에는 남기지 않는다.
+
+VERIFY_JS = r"""
+async (p) => {
+  const log = [];
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const norm = (t) => (t || '').replace(/\s+/g, '');
+  const byText = (words, maxLen) => {
+    const cand = [...document.querySelectorAll(
+        'button,a,li,div[role=button],span[role=button],input[type=button],input[type=submit]')]
+      .filter(vis).filter(e => {
+        const l = e.closest('label');
+        return !(l && l.querySelector('input[type=checkbox],input[type=radio]'));
+      });
+    for (const w of words) {
+      const nw = norm(w);
+      // 정확히 같은 글자 → 가장 짧은 것 순으로 고른다.
+      // 카드 전체를 먼저 집으면 안쪽 아이콘을 못 누른다(2026-12-03 실제).
+      let exact = null, exactLen = 1e9;
+      let part = null, partLen = 1e9;
+      for (const e of cand) {
+        const t = norm(e.innerText || e.value || '');
+        if (!t || t.length > (maxLen || 30)) continue;
+        if (t === nw && t.length < exactLen) { exact = e; exactLen = t.length; }
+        else if (t.includes(nw) && t.length < partLen) { part = e; partLen = t.length; }
+      }
+      if (exact) return exact;
+      if (part) return part;
+    }
+    return null;
+  };
+  const setVal = (el, v) => {
+    if (!el) return false;
+    const proto = el.tagName === 'TEXTAREA'
+      ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+    ['input', 'change', 'blur'].forEach(t => el.dispatchEvent(new Event(t, {bubbles: true})));
+    return true;
+  };
+
+  const fill = () => {
+    const got = [];
+    const nameEl = document.getElementById('oacx_name');
+    if (nameEl && setVal(nameEl, p.name)) got.push('이름');
+    const bEl = document.getElementById('oacx_birth');
+    if (bEl && setVal(bEl, p.birth)) got.push('생년월일');
+    const sels = [...document.querySelectorAll('select')].filter(vis);
+    const pfx = sels.find(s => [...s.options].some(o => /^0\d\d$/.test(o.value)));
+    if (pfx) {
+      const t = [...pfx.options].find(o => o.value === p.phone1);
+      if (t) { pfx.value = t.value; pfx.dispatchEvent(new Event('change', {bubbles: true}));
+               got.push('앞자리'); }
+    }
+    const phEl = document.getElementById('oacx_phone2');
+    if (phEl && setVal(phEl, p.phone2)) got.push('휴대폰');
+    // 동의: 전체동의 → 없으면 필수 항목
+    let agreed = false;
+    const ta = document.getElementById('totalAgree');
+    if (ta && !ta.checked) { ta.click(); agreed = ta.checked; }
+    if (!agreed) {
+      ['privacy', 'policy3', 'policy4'].forEach(id => {
+        const c = document.getElementById(id);
+        if (c && !c.checked) { c.click(); agreed = true; }
+      });
+    }
+    if (agreed) got.push('동의');
+    return got;
+  };
+
+  const consentOk = () => {
+    const ids = ['privacy', 'policy3', 'policy4'];
+    const found = ids.map(i => document.getElementById(i)).filter(Boolean);
+    if (!found.length) return true;
+    return found.every(e => e.checked);
+  };
+
+  // 0) 로그인 방식 선택 화면이면 간편인증으로 들어간다
+  const hasForm = () => !!document.getElementById('oacx_name');
+  if (!hasForm()) {
+    const gp = byText(['간편인증'], 12);
+    if (gp) { gp.click(); log.push('간편인증 열기'); await sleep(1500); }
+  }
+
+  // 1) 인증수단 선택 (카카오톡 등)
+  if (p.method) {
+    for (let i = 0; i < 3 && !hasForm(); i++) {
+      const m = byText([p.method], 20) ||
+        [...document.querySelectorAll('img,div,a,li,button')].filter(vis)
+          .find(e => ((e.alt || e.title || e.innerText || '').indexOf(p.method) >= 0));
+      if (!m) { await sleep(900); continue; }
+      m.click(); log.push('수단:' + p.method);
+      await sleep(1800);
+      if (hasForm()) break;
+    }
+    if (!hasForm()) log.push('인증 폼이 안 열림');
+  }
+
+  // 2) 채우고 요청 — 동의가 풀리면 다시 (최대 4회)
+  //    '인증서비스를 선택하라'는 알림이 뜨면 카카오톡 등 인증서를 눌러 준다.
+  const pickCert = () => {
+    const card = [...document.querySelectorAll('li,div,a,button,span')].filter(vis)
+      .find(e => norm(e.innerText) === norm(p.method || '카카오톡'));
+    if (card) { card.click(); return true; }
+    const img = [...document.querySelectorAll('img')].filter(vis)
+      .find(e => ((e.alt || '') + (e.title || '')).indexOf(p.method || '카카오톡') >= 0);
+    if (img) { img.click(); return true; }
+    return false;
+  };
+  for (let i = 0; i < 4; i++) {
+    const got = fill();
+    log.push('채움' + (i + 1) + ':' + got.join('/'));
+    await sleep(400);
+    if (!p.request) break;
+    if (!consentOk()) { log.push('동의 미완'); await sleep(400); continue; }
+    const btn = byText(['인증 요청', '인증요청'], 20);
+    if (!btn) { log.push('요청버튼 없음'); break; }
+    btn.click();
+    log.push('요청 누름' + (i + 1));
+    await sleep(1400);
+    const body = document.body.innerText || '';
+    const needCert = /인증서비스를\s*선택|인증기관을\s*선택/.test(body);
+    const needAgree = /동의.{0,12}하여야|동의해\s*주|필수항목.{0,10}동의/.test(body);
+    if (needCert) {
+      log.push('인증서비스 선택 요청 → ' + (p.method || '카카오톡'));
+      const ok = byText(['확인'], 10);
+      if (ok) ok.click();
+      await sleep(700);
+      if (pickCert()) { log.push('인증서 선택함'); await sleep(1500); }
+      else log.push('인증서 못 누름');
+      continue;
+    }
+    if (!needAgree) { log.push('요청 완료'); break; }
+    log.push('동의 알림 → 확인 후 재시도');
+    const ok = byText(['확인'], 10);
+    if (ok) ok.click();
+    await sleep(900);
+  }
+  return {log: log, url: location.href};
+}
+"""
+
+
+IDENTITY_FILE = STATE / "identity.json"   # 이름·생년월일·휴대폰 (본인 것)
+
+
+def _identity():
+    """채울 본인 정보. state/identity.json 이 있으면 그것을, 없으면 프로필에서."""
+    if IDENTITY_FILE.exists():
+        try:
+            d = json.loads(IDENTITY_FILE.read_text())
+            if d.get("name") and d.get("birth") and d.get("phone"):
+                return d
+        except Exception:
+            pass
+    return {}
+
+
+AUTOFILL_JS = r"""
+(p) => {
+  const log = [];
+  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const setVal = (el, v) => {
+    if (!el) return false;
+    const proto = el.tagName === 'TEXTAREA'
+      ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(el, v);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    el.dispatchEvent(new Event('blur', {bubbles: true}));
+    return true;
+  };
+  const pick = (id) => document.getElementById(id);
+
+  // 1) 이름
+  let nameEl = pick('oacx_name') || pick('name') || null;
+  if (!nameEl) {
+    nameEl = [...document.querySelectorAll('input[type=text],input:not([type])')]
+      .filter(vis).find(e => /이름|성명/.test(
+        (e.labels && e.labels[0] ? e.labels[0].innerText : '') + (e.placeholder||'') +
+        (e.getAttribute('aria-label')||'')));
+  }
+  if (nameEl && setVal(nameEl, p.name)) log.push('이름');
+
+  // 2) 생년월일 (8자리)
+  let bEl = pick('oacx_birth') || pick('birth') || null;
+  if (!bEl) {
+    bEl = [...document.querySelectorAll('input[type=text],input:not([type])')]
+      .filter(vis).find(e => /생년월일|주민/.test(
+        (e.labels && e.labels[0] ? e.labels[0].innerText : '') + (e.placeholder||'') +
+        (e.getAttribute('aria-label')||'')));
+  }
+  if (bEl && setVal(bEl, p.birth)) log.push('생년월일');
+
+  // 3) 휴대폰 앞자리 select + 뒷번호
+  const sels = [...document.querySelectorAll('select')].filter(vis);
+  const pfx = sels.find(s => [...s.options].some(o => /^0\d\d$/.test(o.value)));
+  if (pfx) {
+    const target = [...pfx.options].find(o => o.value === p.phone1);
+    if (target) {
+      pfx.value = target.value;
+      pfx.dispatchEvent(new Event('change', {bubbles: true}));
+      log.push('통신사 앞자리 ' + target.value);
+    }
+  }
+  let phEl = pick('oacx_phone2') || pick('phone2') || null;
+  if (!phEl) {
+    phEl = [...document.querySelectorAll('input[type=text],input[type=tel],input:not([type])')]
+      .filter(vis).find(e => /휴대폰|전화번호|phone/.test(
+        (e.labels && e.labels[0] ? e.labels[0].innerText : '') + (e.placeholder||'') +
+        (e.getAttribute('aria-label')||'') + (e.name||'') + (e.id||'')));
+  }
+  if (phEl && setVal(phEl, p.phone2)) log.push('휴대폰 뒷번호');
+
+  // 4) 전체동의(선택제외) — 있으면 누른다
+  let agreed = false;
+  const ta = pick('totalAgree');
+  if (ta && !ta.checked) { ta.click(); agreed = true; }
+  if (!agreed) {
+    const lbl = [...document.querySelectorAll('label,span,button,a')].filter(vis)
+      .find(e => /전체\s*동의/.test(e.innerText || ''));
+    if (lbl) { lbl.click(); agreed = true; }
+  }
+  // 전체동의가 없으면 필수 항목을 하나씩
+  if (!agreed) {
+    ['privacy', 'policy3', 'policy4'].forEach(id => {
+      const c = pick(id);
+      if (c && !c.checked) { c.click(); agreed = true; }
+    });
+  }
+  if (agreed) log.push('전체동의');
+
+  return {filled: log, url: location.href};
+}
+"""
+
+
+@app.post("/api/autofill")
+async def api_autofill():
+    """본인인증 화면에 이름·생년월일·휴대폰·전체동의를 채운다."""
+    if not (any(HANDOFF.glob("req-*.json")) or any(HANDOFF.glob("cred-*.json"))
+            or any(WAITING.glob("*.json"))):
+        return JSONResponse({"ok": False, "error": "not_waiting"}, status_code=409)
+    ident = _identity()
+    if not ident:
+        return JSONResponse({"ok": False, "error": "no_identity",
+                             "message": "본인 정보가 없어요. 설정에서 한 번만 넣어 주세요."},
+                            status_code=400)
+    phone = str(ident["phone"]).replace("-", "").replace(" ", "")
+    payload = {
+        "name": ident["name"],
+        "birth": str(ident["birth"]).replace("-", "").replace(".", "")[:8],
+        "phone1": phone[:3] if phone.startswith("0") else phone[:3],
+        "phone2": phone[3:],
+    }
+    r = await run_in_threadpool(_act, "eval", {"js": f"({AUTOFILL_JS})({json.dumps(payload, ensure_ascii=False)})"})
+    if not r.get("ok"):
+        return JSONResponse({"ok": False, "error": r.get("error")}, status_code=500)
+    return {"ok": True, "result": r.get("result")}
+
+
+CLICKTEXT_JS = r"""
+(words) => {
+  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const norm = (t) => (t || '').replace(/\s+/g, '');
+  // 체크박스·라디오 줄에 딸린 요소는 누르지 않는다(동의가 풀린다).
+  const inCheckRow = (e) => !!e.closest('label') &&
+    !!e.closest('label').querySelector('input[type=checkbox],input[type=radio]');
+  const cand = [...document.querySelectorAll(
+      'button,a,li,div[role=button],span[role=button],input[type=button],input[type=submit]')]
+    .filter(vis).filter(e => !inCheckRow(e));
+  for (const w of words) {
+    const nw = norm(w);
+    let best = null, bestLen = 1e9;
+    for (const e of cand) {
+      const t = norm(e.innerText || e.value || '');
+      if (!t || t.length > 30) continue;
+      if (t === nw && t.length < bestLen) { best = e; bestLen = t.length; }
+      else if (!best && t.includes(nw) && t.length < bestLen) { best = e; bestLen = t.length; }
+    }
+    if (best) { best.click(); return {ok: true, clicked: w}; }
+  }
+  return {ok: false, error: 'not_found'};
+}
+"""
+
+
+@app.post("/api/clicktext")
+async def api_clicktext(request: Request):
+    """화면에서 글자로 버튼을 찾아 누른다(인증 요청·카카오톡 선택 등)."""
+    if not (any(HANDOFF.glob("req-*.json")) or any(HANDOFF.glob("cred-*.json"))
+            or any(WAITING.glob("*.json"))):
+        return JSONResponse({"ok": False, "error": "not_waiting"}, status_code=409)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    words = body.get("words") or []
+    if not isinstance(words, list) or not words:
+        return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+    r = await run_in_threadpool(
+        _act, "eval", {"js": f"({CLICKTEXT_JS})({json.dumps(words, ensure_ascii=False)})"})
+    if not r.get("ok"):
+        return JSONResponse({"ok": False, "error": r.get("error")}, status_code=500)
+    return r.get("result") or {"ok": False}
+
+
+@app.post("/api/verify")
+async def api_verify(request: Request):
+    """간편인증 자동: 수단 선택 → 정보 채우기 → 동의 → 인증 요청.
+
+    사이트가 수단을 고른 직후 폼을 다시 그리며 동의를 풀어버린다.
+    단계를 나눠 오가면 그 사이에 화면이 바뀌어 헛돈다. 그래서 브라우저 안에서
+    한 번에(await 로 쉬어 가며) 처리한다.
+    """
+    if not (any(HANDOFF.glob("req-*.json")) or any(HANDOFF.glob("cred-*.json"))
+            or any(WAITING.glob("*.json"))):
+        return JSONResponse({"ok": False, "error": "not_waiting"}, status_code=409)
+    ident = _identity()
+    if not ident:
+        return JSONResponse({"ok": False, "error": "no_identity",
+                             "message": "본인 정보가 먼저 필요해요."}, status_code=400)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    phone = str(ident["phone"]).replace("-", "").replace(" ", "")
+    payload = {"name": ident["name"],
+               "birth": str(ident["birth"]).replace("-", "").replace(".", "")[:8],
+               "phone1": phone[:3], "phone2": phone[3:],
+               "method": str(body.get("method") or "").strip(),
+               "request": bool(body.get("request", True))}
+    js = f"({VERIFY_JS})({json.dumps(payload, ensure_ascii=False)})"
+    r = await run_in_threadpool(_act, "eval", {"js": js}, 120)
+    if not r.get("ok"):
+        return JSONResponse({"ok": False, "error": r.get("error")}, status_code=500)
+    return {"ok": True, "result": r.get("result")}
+
+
+@app.post("/api/dismiss")
+async def api_dismiss():
+    """화면에 뜬 알림창의 확인을 누른다."""
+    js = f"({CLICKTEXT_JS})({json.dumps(['확인', '닫기'], ensure_ascii=False)})"
+    r = await run_in_threadpool(_act, "eval", {"js": js})
+    return r.get("result") or {"ok": False}
+
+
+@app.post("/api/identity")
+async def api_identity(request: Request):
+    """본인 정보를 한 번 저장해 둔다(이름·생년월일·휴대폰)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    name = str(body.get("name") or "").strip()
+    birth = str(body.get("birth") or "").strip()
+    phone = str(body.get("phone") or "").strip()
+    if not (name and birth and phone):
+        return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+    STATE.mkdir(parents=True, exist_ok=True)
+    IDENTITY_FILE.write_text(json.dumps(
+        {"name": name, "birth": birth, "phone": phone}, ensure_ascii=False))
+    try:
+        IDENTITY_FILE.chmod(0o600)
+    except Exception:
+        pass
+    return {"ok": True, "has": True}
+
+
+@app.get("/api/identity")
+def api_identity_get():
+    d = _identity()
+    if not d:
+        return {"has": False}
+    # 값을 그대로 돌려주지 않는다. 무엇이 있는지만.
+    return {"has": True, "name": d.get("name", "")[:1] + "**",
+            "birth": "****-**-**", "phone": "***-****-" + str(d.get("phone", ""))[-4:]}
+
+
+@app.get("/api/shotmeta")
+def api_shotmeta():
+    p = STATE / "shotmeta.json"
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return {"w": None, "h": None, "url": None}
+
+
+@app.get("/api/pageurl")
+def api_pageurl():
+    r = _act("url", timeout=15)
+    return {"url": r.get("url")}
+
+
+@app.post("/key")
+def key_save(key: str = Form(...)):
+    p = SECRETS / "gemini.key"
+    p.write_text(key.strip())
+    p.chmod(0o600)
+    return RedirectResponse("/", status_code=303)
+
+
+# ---------- 게스트 체험 관리 ----------
+# 게스트 링크·퍼널을 앱 안에서 다룬다. 게스트 데이터는 ~/agent-guest 에 따로 있고,
+# 여기서는 토큰(메인 state)과 퍼널 상태만 본다.
+GUEST_TOKENS = STATE / "guests.json"
+GUEST_HOME = Path.home() / "agent-guest"
+GUEST_USAGE = GUEST_HOME / "usage.json"
+GUEST_BASE_FILE = STATE / "guest_base_url.txt"
+TS_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+
+def _owner_only(request: Request) -> bool:
+    """게스트 관리 API 는 주인만 쓸 수 있다(로컬·테일넷)."""
+    ip = request.client.host if request.client else ""
+    return ip in ("127.0.0.1", "::1") or _is_tailnet(ip)
+
+
+def _guest_tokens_load():
+    if not GUEST_TOKENS.exists():
+        return {}
+    try:
+        return json.loads(GUEST_TOKENS.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _guest_tokens_save(d):
+    GUEST_TOKENS.parent.mkdir(parents=True, exist_ok=True)
+    GUEST_TOKENS.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        GUEST_TOKENS.chmod(0o600)
+    except Exception:
+        pass
+
+
+def _guest_purge(d):
+    now = time.time()
+    for t in [t for t, v in d.items() if v.get("expires", 0) <= now]:
+        d.pop(t, None)
+
+
+def _ts(*args, timeout=12):
+    """tailscale CLI 를 부른다. launchd 세션에서는 GUI 세션의 tailscaled 에 붙지
+    못해 출력이 비므로, GUI 브리지 안에서 실행한다(실측: 그쪽은 정상)."""
+    import subprocess
+    cmd = " ".join([f"'{TS_CLI}'"] + [f"'{a}'" for a in args])
+    try:
+        import macgui
+        r = macgui.shell(cmd, timeout=timeout)
+        if isinstance(r, dict):
+            return r.get("stdout") or r.get("out") or ""
+        return r or ""
+    except Exception:
+        pass
+    try:
+        r = subprocess.run([TS_CLI] + list(args), capture_output=True,
+                           text=True, timeout=timeout)
+        return r.stdout or ""
+    except Exception:
+        return ""
+
+
+def _guest_funnel_state():
+    """퍼널 상태를 JSON 으로 읽는다. (켜짐 여부, 테일스케일 DNS 이름)"""
+    on, dn = False, ""
+    raw = _ts("funnel", "status", "--json")
+    try:
+        j = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        j = {}
+    allow = j.get("AllowFunnel") or {}
+    web = j.get("Web") or {}
+    for k, v in allow.items():
+        if v:
+            on = True
+            dn = k.split(":")[0]
+            break
+    if not dn:
+        for k in web:
+            dn = k.split(":")[0]
+            break
+    if not dn:
+        raw2 = _ts("status", "--json")
+        try:
+            d = json.loads(raw2) if raw2.strip() else {}
+            dn = ((d.get("Self") or {}).get("DNSName") or "").rstrip(".")
+        except Exception:
+            pass
+    return on, dn
+
+
+def _guest_base_url() -> str:
+    """게스트 링크 앞부분. 퍼널이 켜져 있으면 테일스케일 주소, 아니면 저장값/로컬."""
+    on, dn = _guest_funnel_state()
+    if on and dn:
+        return "https://" + dn
+    try:
+        u = GUEST_BASE_FILE.read_text().strip()
+        if u:
+            return u.rstrip("/")
+    except Exception:
+        pass
+    return "http://127.0.0.1:8766"
+
+
+def _guest_funnel_on() -> bool:
+    return _guest_funnel_state()[0]
+
+
+def _guest_usage_today() -> int:
+    try:
+        d = json.loads(GUEST_USAGE.read_text(encoding="utf-8"))
+        return int(d.get(time.strftime("%Y-%m-%d"), 0))
+    except Exception:
+        return 0
+
+
+@app.get("/api/guest")
+def api_guest(request: Request):
+    if not _owner_only(request):
+        return JSONResponse({"error": "주인만 볼 수 있어요"}, status_code=403)
+    d = _guest_tokens_load()
+    _guest_purge(d)
+    _guest_tokens_save(d)
+    base = _guest_base_url()
+    now = time.time()
+    links = []
+    for t, v in sorted(d.items(), key=lambda kv: kv[1].get("created", 0), reverse=True):
+        left = max(0, int(v.get("expires", 0) - now))
+        links.append({"token": t, "url": f"{base}/g/{t}",
+                      "label": v.get("label", ""), "minutes": v.get("minutes", 0),
+                      "remaining": left})
+    return {"base": base, "funnelOn": _guest_funnel_on(),
+            "links": links, "usageToday": _guest_usage_today(),
+            "dailyLimit": 30}
+
+
+@app.post("/api/guest/new")
+def api_guest_new(request: Request, minutes: int = Form(default=5),
+                  label: str = Form(default="")):
+    if not _owner_only(request):
+        return JSONResponse({"error": "주인만 만들 수 있어요"}, status_code=403)
+    import secrets as _s
+    minutes = max(1, min(24 * 60, int(minutes or 5)))
+    d = _guest_tokens_load()
+    _guest_purge(d)
+    tok = _s.token_urlsafe(16)
+    now = time.time()
+    d[tok] = {"created": now, "expires": now + minutes * 60,
+              "label": label.strip(), "minutes": minutes}
+    _guest_tokens_save(d)
+    base = _guest_base_url()
+    return {"ok": True, "token": tok, "url": f"{base}/g/{tok}",
+            "minutes": minutes, "expires": int(d[tok]["expires"])}
+
+
+@app.post("/api/guest/revoke")
+def api_guest_revoke(request: Request, token: str = Form(...)):
+    if not _owner_only(request):
+        return JSONResponse({"error": "주인만 지울 수 있어요"}, status_code=403)
+    d = _guest_tokens_load()
+    ok = token in d
+    d.pop(token, None)
+    _guest_tokens_save(d)
+    return {"ok": ok}
+
+
+@app.post("/api/guest/funnel")
+def api_guest_funnel(request: Request, on: str = Form(default="0")):
+    """퍼널 켜고 끄기. 테일스케일 관리 화면에서 퍼널이 허용돼 있어야 켜진다."""
+    if not _owner_only(request):
+        return JSONResponse({"error": "주인만 바꿀 수 있어요"}, status_code=403)
+    import subprocess
+    try:
+        if on == "1":
+            r = subprocess.run([TS_CLI, "funnel", "--bg", "8766"],
+                               capture_output=True, text=True, timeout=25)
+            out = (r.stdout or "") + (r.stderr or "")
+            if "not enabled" in out.lower():
+                # 허용 링크를 뽑아 준다
+                link = ""
+                for line in out.splitlines():
+                    if "login.tailscale.com/f/funnel" in line:
+                        link = line.strip()
+                        break
+                return {"ok": False, "needEnable": True, "enableUrl": link,
+                        "message": "테일스케일 관리 화면에서 퍼널을 한 번 허용해 주세요."}
+            ok = _guest_funnel_on()
+            if ok:
+                base = _guest_base_url()
+                GUEST_BASE_FILE.write_text(base + "\n")
+            return {"ok": ok, "funnelOn": ok, "base": _guest_base_url()}
+        else:
+            subprocess.run([TS_CLI, "funnel", "--https=443", "off"],
+                           capture_output=True, text=True, timeout=20)
+            return {"ok": True, "funnelOn": _guest_funnel_on()}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)[:200]}, status_code=500)
+
+
