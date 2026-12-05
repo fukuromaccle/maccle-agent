@@ -126,13 +126,21 @@ EXTRACT_JS = r"""
     const key = Math.round(r.x/4) + ':' + Math.round(r.y/4) + ':' + label.slice(0,24);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({
+    const item = {
       tag: el.tagName.toLowerCase(),
       text: label,
       x: r.x, y: r.y, w: r.width, h: r.height,
       disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
       type: el.type || ''
-    });
+    };
+    // <select> 는 펼치지 않고도 option 글자를 그대로 읽을 수 있다.
+    // 예전엔 이걸 몰라서 'Select Vehicle' 을 클릭으로 열려다 실패하고 사람에게 넘겼다
+    // (2026-12-06 테슬라 VIN 조회). 옵션을 여기서 함께 실어 보낸다.
+    if (el.tagName === 'SELECT') {
+      item.opts = Array.from(el.options || []).slice(0, 40).map(o => (o.text || '').trim());
+      item.selected = el.selectedIndex >= 0 && el.options[el.selectedIndex] ? (el.options[el.selectedIndex].text || '').trim() : '';
+    }
+    out.push(item);
     if (out.length >= 140) break;
   }
   return out;
@@ -179,6 +187,8 @@ def _clean_els(els):
         e = dict(e)
         e["text"] = str(t)
         e["tag"] = str(e.get("tag") or "")
+        if isinstance(e.get("opts"), list):
+            e["opts"] = [str(x) for x in e["opts"]][:40]
         out.append(e)
     return out
 
@@ -213,7 +223,13 @@ def element_lines(els):
     for i, e in enumerate(els, 1):
         t = e.get("text") or ""
         flag = " (비활성)" if e.get("disabled") else ""
-        out.append(f"{i}. <{e['tag']}> {t}{flag}")
+        line = f"{i}. <{e['tag']}> {t}{flag}"
+        opts = e.get("opts")
+        if opts:
+            # 선택 상자는 펼치지 않아도 항목을 다 읽을 수 있다. 그대로 보여 준다.
+            sel = e.get("selected") or ""
+            line += " [선택상자 · 지금 선택: " + (sel or "없음") + "] 항목: " + " / ".join(opts)
+        out.append(line)
     return "\n".join(out) if out else "(누를 만한 요소가 없음)"
 
 
@@ -508,7 +524,7 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
 - 결제·신청 확정은 하지 않는다. 그 직전에 ask_human으로 확인받는다.
 - 목표를 확인했으면 read 대신 바로 finish로 답한다. 답은 사용자가 읽을 한국어로 쓴다.
 - **목록 화면에서 끝내지 마라.** 사건·주문·신청 목록이 나오면 그 목록만 읽고 끝내지 말고, 그 항목(사건번호·제목 링크)을 하나씩 눌러 **상세·진행내역 화면까지 들어가** 읽는다. 목록에 보이는 요약만 답하면 사용자가 아는 것보다 적게 답하는 것이다.
-- 전자소송(ecfs.scourt.go.kr) '진행중사건' 목록이면 사건번호(`2026가단12345` 같은) 링크 또는 행의 `매뉴선택`/`상세` 를 눌러 **진행내역**(접수·송달·결정·기일·제출서류)을 연다. 상세는 새 창/팝업으로 뜰 수 있으니 열린 탭을 모두 확인하고, 팝업이 뜨면 그 팝업을 읽는다. 읽은 뒤에는 원래 목록 탭으로 돌아온다.
+- 전자소송(ecfs.scourt.go.kr) '진행중사건' 목록이면 사건번호(`2026카확1830` 같은) 링크 또는 행의 `매뉴선택`/`상세` 를 눌러 **진행내역**(접수·송달·결정·기일·제출서류)을 연다. 상세는 새 창/팝업으로 뜰 수 있으니 열린 탭을 모두 확인하고, 팝업이 뜨면 그 팝업을 읽는다. 읽은 뒤에는 원래 목록 탭으로 돌아온다.
 - 상세 화면에서 읽을 것: 사건번호·사건명·법원·재판부·당사자·접수일·진행상태와 **진행내역 각 줄의 날짜와 내용**(가장 최근 것부터), 다음 기일이 있으면 그 날짜·시각·법정.
 - 불필요하게 여러 번 읽지 마라. 진행이 막히면 12단계 안에 판단하라.
 - **기록앱 입력은 `app_record` 도구를 쓴다.** mac_app(shell)으로 `record_app.py` 를 돌리지 마라 — 셸은 180초에서 끊기고 한 건에 1~2분씩 걸린다.
