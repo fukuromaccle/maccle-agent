@@ -3016,8 +3016,13 @@ function applySearch(){
   const q=qText.trim().toLowerCase();
   let shown=0, total=0;
   log.querySelectorAll('.row').forEach(r=>{
-    // 진행 카드·화면 캡처 줄은 검색 대상이 아니다
-    if(r.querySelector('.steps')){ return; }
+    // 진행 카드('무슨 일을 했는지')는 검색 대상이 아니다.
+    // 예전엔 return 만 해서 숨기지도 않았다 → "7개"라고 세면서
+    // 진행 카드가 그대로 남아 화면이 지저분했다(2026-12-06).
+    if(r.querySelector('.steps') || r.classList.contains('progress-row')){
+      r.classList.toggle('hide', !!q);
+      return;
+    }
     total++;
     const hit = !q || (r.innerText||'').toLowerCase().includes(q);
     r.classList.toggle('hide', !hit);
