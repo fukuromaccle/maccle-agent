@@ -3795,7 +3795,10 @@ function schedFormHtml(){
   const f=schedForm||{};
   return '<div class="card" id="sched-form-box">'+
     '<div class="field"><label>이름</label><input id="s-title" value="'+esc(f.title||'')+'" placeholder="예: 아침 날씨"></div>'+
-    '<div class="field"><label>할 일</label><textarea id="s-goal" rows="4" style="min-height:92px;line-height:1.6;resize:vertical" placeholder="네이버에서 서울 오늘 날씨 알려줘">'+esc(f.goal||'')+'</textarea></div>'+
+    '<div class="field"><label>할 일</label><textarea id="s-goal" rows="4" style="min-height:92px;line-height:1.6;resize:vertical" placeholder="네이버에서 서울 오늘 날씨 알려줘">'+esc(f.goal||'')+'</textarea>'+
+      ((f.summary && f.goal && f.summary!==f.goal) ?
+        '<div class="m dim" style="margin-top:6px;font-size:12px">요약: '+esc(f.summary)+'</div>' : '')+
+    '</div>'+
     '<div class="field"><label>모델</label>'+
       '<select id="s-model">'+
         '<option value=""'+(f.model?'':' selected')+'>기본 (지금 설정된 메인 모델)</option>'+
@@ -3819,6 +3822,19 @@ function schedFormHtml(){
     '</div></div>';
 }
 
+/* 예약 카드에 보일 짧은 요약. summary 가 없으면 지시문에서 만든다.
+   예전엔 summary 없는 예약(테슬라)이 URL·지시문 전체를 카드에 그대로 쏟았다. */
+function schedSummary(goal){
+  let t = String(goal || '').replace(/\s+/g, ' ').trim();
+  if(!t) return '';
+  // 주소는 사람이 읽는 요약에서 뺀다
+  t = t.replace(/\(?https?:\/\/[^\s)]+\)?/g, '').replace(/\s{2,}/g, ' ').trim();
+  // 첫 문장까지만
+  const m = t.match(/^(.+?[.。!?])\s/);
+  let s = m ? m[1] : t;
+  if(s.length > 70) s = s.slice(0, 68).replace(/[\s,·]+$/, '') + '…';
+  return s || String(goal || '').slice(0, 60);
+}
 function loadSched(){
   fetch('/api/schedules').then(r=>r.json()).then(d=>{
     if(!d || !Array.isArray(d.items)) d = {items: []};
@@ -3836,8 +3852,8 @@ function loadSched(){
           (j.last_run?'<br>마지막 실행 '+esc(fmtWhen(j.last_run)):'')+
           (j.model?'<br>모델 '+esc(shortModel(j.model)):'')+'</div>'+
         '<div class="kv block"><span class="k">할 일</span><span class="v">'+
-          esc(j.summary || j.goal)+'</span></div>'+
-        (j.summary && j.goal && j.summary!==j.goal ?
+          esc(j.summary || schedSummary(j.goal))+'</span></div>'+
+        (j.goal && (j.summary || schedSummary(j.goal)) !== j.goal ?
           '<details class="sched-more"><summary>지시문 전체 보기</summary>'+
           '<div class="sched-full">'+esc(j.goal)+'</div></details>' : '')+
         '<div class="btn-row">'+
