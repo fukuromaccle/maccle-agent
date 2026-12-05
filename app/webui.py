@@ -5022,6 +5022,24 @@ def api_schedules():
     return {"items": items}
 
 
+def sched_summary(goal, limit=70):
+    """예약 카드에 보일 짧은 요약. 주소·줄바꿈을 걷어내고 첫 문장만."""
+    import re as _re
+    t = _re.sub(r"\s+", " ", str(goal or "")).strip()
+    if not t:
+        return ""
+    t = _re.sub(r"\(?https?://[^\s)]+\)?", "", t)
+    t = _re.sub(r"\s{2,}", " ", t).strip()
+    # 주소를 걷어낸 자리에 남은 조사로 시작하면 어색하다("에서 새 공고가…").
+    t = _re.sub(r"^(?:에서|으로|로|에|은|는|이|가|를|을|의)\s*", "", t)
+    t = t[:1].upper() + t[1:] if t else t
+    m = _re.match(r"^(.+?[.。!?])\s", t)
+    s = m.group(1) if m else t
+    if len(s) > limit:
+        s = s[:limit - 2].rstrip(" ,·") + "…"
+    return s or str(goal or "")[:limit]
+
+
 @app.post("/api/schedules")
 def api_schedule_add(title: str = Form(default=""), goal: str = Form(...),
                      at: str = Form(default=""), once: str = Form(default=""),
@@ -5030,6 +5048,7 @@ def api_schedule_add(title: str = Form(default=""), goal: str = Form(...),
                      until: str = Form(default=""), model: str = Form(default="")):
     sid = "sch-" + time.strftime("%m%d%H%M%S")
     data = {"id": sid, "title": title or goal[:20], "goal": goal,
+            "summary": sched_summary(goal),
             "model": (model or "").strip(), "enabled": True, "last_run": None}
     if once.strip():
         data["once"] = once.strip()
@@ -5084,6 +5103,8 @@ def api_schedule_update(id: str = Form(...), title: str = Form(default=""),
     # model 이 폼에서 왔으면(빈 문자열 포함) 그대로 반영한다. None 이면 손대지 않는다.
     if model is not None:
         d["model"] = model.strip()
+    if not (d.get("summary") or "").strip():
+        d["summary"] = sched_summary(d.get("goal"))
     d.pop("once", None)
     d.pop("days", None)
     if once.strip():

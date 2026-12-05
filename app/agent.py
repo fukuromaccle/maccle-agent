@@ -1220,6 +1220,22 @@ def _guess_handoff_kind(reason, url=""):
     return "other"
 
 
+def _sched_summary(goal, limit=70):
+    """예약 카드에 보일 짧은 요약(주소 제거·첫 문장)."""
+    t = re.sub(r"\s+", " ", str(goal or "")).strip()
+    if not t:
+        return ""
+    t = re.sub(r"\(?https?://[^\s)]+\)?", "", t)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    t = re.sub(r"^(?:에서|으로|로|에|은|는|이|가|를|을|의)\s*", "", t)
+    t = t[:1].upper() + t[1:] if t else t
+    m = re.match(r"^(.+?[.。!?])\s", t)
+    s = m.group(1) if m else t
+    if len(s) > limit:
+        s = s[:limit - 2].rstrip(" ,·") + "…"
+    return s or str(goal or "")[:limit]
+
+
 def do_handoff(page, reason, emit, wait=False, kind="other"):
     done_flag = HANDOFF / "done"
     if done_flag.exists():
@@ -1566,8 +1582,9 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             if name == "add_schedule":
                 try:
                     sid = "sch-" + time.strftime("%m%d%H%M%S")
-                    data = {"id": sid, "title": args.get("title") or (args.get("goal") or "")[:20],
-                            "goal": args.get("goal", ""), "model": "",
+                    _g = args.get("goal", "")
+                    data = {"id": sid, "title": args.get("title") or (_g or "")[:20],
+                            "goal": _g, "summary": _sched_summary(_g), "model": "",
                             "enabled": True, "last_run": None}
                     once = (args.get("once") or "").strip()
                     if once:
