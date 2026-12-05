@@ -2006,7 +2006,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 bt_act = (args.get("action") or "list").strip().lower()
                 try:
                     import subprocess as _sp
-                    py = sys.executable if os.path.exists(sys.executable) else os.path.expanduser("~/agent/app/.venv/bin/python")
+                    py = sys.executable if os.path.exists(sys.executable) else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".venv/bin/python")
                     script = os.path.expanduser("~/agent/scripts/record_app.py")
                     if bt_act == "verify":
                         cmd = [py, script, "verify"]
@@ -2041,7 +2041,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             if name == "note_sync":
                 try:
                     import subprocess as _sp
-                    py = sys.executable if os.path.exists(sys.executable) else os.path.expanduser("~/agent/app/.venv/bin/python")
+                    py = sys.executable if os.path.exists(sys.executable) else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".venv/bin/python")
                     script = os.path.expanduser("~/agent/scripts/note_sync.py")
                     cmd = [py, script]
                     if args.get("dry_run"):
