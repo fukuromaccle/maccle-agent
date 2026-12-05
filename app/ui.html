@@ -243,7 +243,13 @@ header{
 .memrow .more:hover{text-decoration:underline}
 .memrow .mx{flex:0 0 auto;display:flex;gap:1px;opacity:.35;transition:opacity .15s}
 .memrow:hover .mx,.memrow.open .mx{opacity:1}
-@media (hover:none){ .memrow .mx{opacity:.6} }
+@media (hover:none){
+  /* 터치 기기에는 hover 가 없으니 '고치기/지우기'가 늘 반쯤 투명했다.
+     읽고 누르기 쉽게 진하게 둔다(2026-12-06). */
+  .memrow .mx{opacity:1}
+  .memrow .mx button{font-size:12.5px;padding:5px 9px;color:var(--ink-2);
+    background:var(--surface-2)}
+}
 .memrow .mx button{background:none;border:0;padding:2px 5px;font-size:11.5px;color:var(--ink-3);cursor:pointer;border-radius:5px;line-height:1.5}
 .memrow .mx button:hover{background:var(--surface-2);color:var(--ink)}
 .memrow .mx button.del:hover{color:var(--danger)}
@@ -1692,9 +1698,20 @@ function bubble(role,text,ts,model){
       const rt=el('button',null,'다시 시도');
       rt.onclick=()=>{
         if(busy){toast('지금 하던 일이 끝나면 다시 할 수 있어요');return;}
-        const prev=[...log.querySelectorAll('.row.me .bub')].pop();
-        if(!prev){toast('다시 보낼 말이 없어요');return;}
-        goalEl.value=prev.innerText; goalEl.dispatchEvent(new Event('input'));
+        // '다시 시도'는 **이 답변 바로 앞의 내 말**을 다시 보낸다.
+        // 예전엔 대화의 마지막 사용자 말을 보내서, 옛 답변에서 누르면
+        // 엉뚱한 말이 다시 나갔다(2026-12-06).
+        let node=r.previousElementSibling, mine=null;
+        while(node){
+          if(node.classList && node.classList.contains('row') &&
+             node.dataset && node.dataset.role==='user'){
+            const bb=node.querySelector('.bub'); if(bb){mine=bb;break;}
+          }
+          node=node.previousElementSibling;
+        }
+        if(!mine){ const prev=[...log.querySelectorAll('.row.me .bub')].pop(); mine=prev; }
+        if(!mine){toast('다시 보낼 말이 없어요');return;}
+        goalEl.value=mine.innerText; goalEl.dispatchEvent(new Event('input'));
         send();
       };
       acts.appendChild(rt);
