@@ -1317,7 +1317,10 @@ const log=document.getElementById('log'), goalEl=document.getElementById('goal')
 let busy=false, curJob=null, stream=null, toastTimer=null, jobWatch=null, lastUserText='';
 
 function el(t,c,h){const e=document.createElement(t);if(c)e.className=c;if(h!=null)e.innerHTML=h;return e;}
-function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+/* HTML 이스케이프. 큰따옴표·홑따옴표까지 막는다.
+   예전엔 & < > 만 바꿔서, 지시문에 " 가 들어간 예약을 '고치기'로 열면
+   value="..." 속성이 거기서 끊겨 내용이 조용히 잘렸다(2026-12-06). */
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fileExt(n){
   const m=String(n||'').match(/\.([a-z0-9]+)$/i); return m?m[1].toLowerCase():'';
 }
@@ -3418,7 +3421,7 @@ function schedFormHtml(){
   const f=schedForm||{};
   return '<div class="card" id="sched-form-box">'+
     '<div class="field"><label>이름</label><input id="s-title" value="'+esc(f.title||'')+'" placeholder="예: 아침 날씨"></div>'+
-    '<div class="field"><label>할 일</label><input id="s-goal" value="'+esc(f.goal||'')+'" placeholder="네이버에서 서울 오늘 날씨 알려줘"></div>'+
+    '<div class="field"><label>할 일</label><textarea id="s-goal" rows="4" style="min-height:92px;line-height:1.6;resize:vertical" placeholder="네이버에서 서울 오늘 날씨 알려줘">'+esc(f.goal||'')+'</textarea></div>'+
     '<div class="field"><label>시각</label><input id="s-at" type="time" value="'+esc(f.at||'08:00')+'"></div>'+
     '<div class="field"><label>반복 간격 (분) — 비우면 위 시각에 하루 한 번</label>'+
       '<input id="s-every" type="number" min="5" step="5" value="'+esc(f.every||'')+'" placeholder="예: 30"></div>'+
@@ -3478,12 +3481,26 @@ function loadSched(){
       '<div class="empty">예약 목록을 불러오지 못했어요.<br>잠시 뒤 다시 열어 주세요.</div>';
   });
 }
-function newSched(){ schedForm={}; schedDays=[]; loadSched(); }
+/* 폼이 목록 맨 아래에 생기므로, 열자마자 그 자리로 데려간다.
+   예전엔 화면 밖(폰에서 2000px 아래)에 생겨 '버튼이 안 눌린다'고 느꼈다. */
+function scrollToSchedForm(){
+  setTimeout(()=>{
+    const box=document.getElementById('sched-form-box');
+    if(!box) return;
+    const pv=document.getElementById('pageview');
+    const top=box.getBoundingClientRect().top;
+    if(pv) pv.scrollTop += top - 12;
+    else box.scrollIntoView({block:'start'});
+    const t=document.getElementById('s-title');
+    if(t && !t.value) t.focus();
+  }, 60);
+}
+function newSched(){ schedForm={}; schedDays=[]; loadSched(); scrollToSchedForm(); }
 function editSched(id){
   fetch('/api/schedules').then(r=>r.json()).then(d=>{
     const j=d.items.find(x=>x.id===id);
     if(!j){toast('예약을 찾지 못했어요');return;}
-    schedForm=j; schedDays=(j.days||[]).slice(); loadSched();
+    schedForm=j; schedDays=(j.days||[]).slice(); loadSched(); scrollToSchedForm();
   });
 }
 function fmtOnce(v){ return fmtWhen(v); }
