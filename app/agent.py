@@ -193,6 +193,28 @@ def _clean_els(els):
     return out
 
 
+def drain_notes(job_id):
+    """작업이 도는 동안 사용자가 채팅으로 보낸 말을 꺼낸다(한 번 꺼내면 지운다)."""
+    if not job_id:
+        return []
+    f = AGENT / "state" / f"notes-{job_id}.jsonl"
+    if not f.exists():
+        return []
+    out = []
+    try:
+        for ln in f.read_text(encoding="utf-8").splitlines():
+            try:
+                t = (json.loads(ln).get("text") or "").strip()
+            except Exception:
+                continue
+            if t:
+                out.append(t)
+        f.unlink()
+    except Exception:
+        pass
+    return out
+
+
 def observe(page):
     try:
         page.wait_for_load_state("domcontentloaded", timeout=8000)
@@ -469,6 +491,16 @@ TOOLS = [{
         {"name": "mac_shot",
          "description": "맥 화면을 캡처해 눈으로 확인한다. 앱을 조작한 뒤 실제로 그렇게 됐는지 볼 때 쓴다.",
          "parameters": {"type": "OBJECT", "properties": {}}},
+        {"name": "show_image",
+         "description": "화면에 보이는 것을 사용자 채팅에 사진으로 띄운다. 로그인 QR 코드, 결제 화면, "
+                        "사용자가 직접 눈으로 봐야 하는 화면을 보낼 때 쓴다. "
+                        "도구가 돌려주는 [[file:...]] 줄을 답에 그대로 넣어야 사진이 보인다.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "source": {"type": "STRING",
+                        "description": "browser(내가 다루는 크롬 탭) 또는 mac(맥 화면) 또는 파일 경로"},
+             "label": {"type": "STRING",
+                       "description": "사진 아래 보일 짧은 이름(예: T ID 로그인 QR)"}},
+             "required": ["source"]}},
         {"name": "app_record",
          "description": "BlueStacks의 기록앱 앱에 수유·이유식·간식·낮잠·기저귀·투약 기록을 실제로 입력한다. "
                         "홈 아이콘을 눌러 즉시 저장한 뒤 편집화면에서 시각·종류·메모를 고쳐 저장하고, "
@@ -602,6 +634,9 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
 - 메모 예: tell application "Notes" to make new note at folder "Notes" of default account with properties {name:"제목", body:"본문"}
 - 앱을 열 때: tell application "Notes" to activate. 창을 옮길 때는 System Events 로 position/size 를 준다.
 - 조작한 뒤에는 mac_shot 으로 실제 화면을 확인하고, 확인한 것만 사용자에게 말한다.
+- **로그인 QR 코드, 결제 화면처럼 사용자가 폰으로 직접 봐야 하는 화면은 show_image 로 채팅에 사진으로 띄운다.**
+  "QR 코드를 화면에서 스캔해 주세요"라고 글자로만 말하지 말고 사진을 보낸다.
+  show_image 가 돌려준 [[file:...]] 줄을 답에 그대로 넣어야 사진이 보인다.
 - 결과를 확인하지 못했으면 확인했다고 말하지 않는다.
 - 앱을 지우거나 파일을 삭제하는 일은 하지 않는다. 물어본다.
 - **캘린더는 전체 이벤트를 훑으면 45초 넘게 걸려 멈춘다.** 반드시 날짜 범위를 좁혀서 묻는다:
@@ -1481,6 +1516,16 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 + "다음 행동 하나를 도구로 불러라."
             )
 
+            # 작업 중에 사용자가 보낸 말이 있으면 이번 단계에 반영한다
+            _notes = drain_notes(job_id)
+            if _notes:
+                _nt = ("\n\n[사용자가 일하는 중에 보낸 말 — 이것도 해야 할 일이다]\n" +
+                       "\n".join("- " + x for x in _notes) +
+                       "\n지금 하는 일을 마친 뒤 이 말도 처리해라. 이 말에 대한 답이 "
+                       "finish 의 answer 에 반드시 들어가야 한다. 아직 처리하지 않았으면 finish 하지 마라.")
+                emit("log", text="작업 중에 온 말을 반영합니다: " + _notes[0][:60])
+                prompt += _nt
+
             try:
                 if use_gemini:
                     parts = [{"text": prompt}]
@@ -1591,6 +1636,19 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 continue
 
             if name == "finish":
+                # 작업 중에 온 말을 아직 못 봤으면 끝내지 않는다(답을 삼키면 안 된다)
+                _late = drain_notes(job_id)
+                if _late:
+                    emit("log", text="작업 중에 온 말을 마저 처리합니다: " + _late[0][:60])
+                    _msg = ("아직 처리하지 않은 사용자의 말이 있다:\n" +
+                            "\n".join("- " + x for x in _late) +
+                            "\n이것도 지금 처리하고, 그 답까지 넣어 finish 해라.")
+                    if use_gemini:
+                        contents.append({"role": "user", "parts": [{"text": _msg}]})
+                    else:
+                        messages.append({"role": "user", "content": _msg})
+                    history.append("(사용자 말 추가: " + _late[0][:40] + ")")
+                    continue
                 answer = args.get("answer", "")
                 nxt = (args.get("next") or "").strip()
                 LAST_NEXT[0] = nxt
@@ -2025,6 +2083,42 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 except Exception as e:
                     obs = f"화면 캡처 실패: {type(e).__name__}: {e}"
                 history.append("mac_shot")
+                push_tool_result(name, obs)
+                continue
+
+            if name == "show_image":
+                # 사용자가 눈으로 봐야 하는 화면(로그인 QR 등)을 채팅에 사진으로 띄운다.
+                src = (args.get("source") or "browser").strip()
+                label = (args.get("label") or "화면").strip()
+                fn = "화면-" + time.strftime("%H%M%S") + ".png"
+                dst = OUT / fn
+                ok = False
+                err = ""
+                try:
+                    low = src.lower()
+                    if low in ("mac", "screen", "맥", "맥화면"):
+                        import macgui
+                        r = macgui.shot(str(dst))
+                        ok = bool(r.get("exists")) and dst.exists()
+                    elif low in ("browser", "chrome", "크롬", "브라우저"):
+                        page.screenshot(path=str(dst), type="png")
+                        ok = dst.exists()
+                    else:
+                        p0 = Path(os.path.expanduser(src))
+                        if p0.is_file():
+                            import shutil
+                            shutil.copyfile(p0, dst)
+                            ok = True
+                        else:
+                            err = "그런 파일이 없다: " + src
+                except Exception as e:
+                    err = f"{type(e).__name__}: {e}"
+                if ok:
+                    obs = ("사진을 채팅에 띄울 준비가 됐다. 답에 이 줄을 **그대로** 넣어라: "
+                           f"[[file:{fn}|{label}]]")
+                else:
+                    obs = "사진을 만들지 못했다. " + err
+                history.append("show_image")
                 push_tool_result(name, obs)
                 continue
 

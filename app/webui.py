@@ -1429,6 +1429,13 @@ details.kcard .card-m{margin-top:0}
 .filecard img{display:block;flex:1 0 100%;width:100%;max-width:260px;margin-top:8px;border-radius:8px}
 .bub .filecard{display:flex;width:100%}
 .bub .filecard img{max-width:100%}
+/* 사진은 말풍선 폭을 다 쓰고, 이름은 작은 설명으로 */
+.filecard.hasimg{display:block;width:100%;padding:6px;border-radius:14px;margin:8px 0}
+.filecard.hasimg .fc-ico{display:none}
+.filecard.hasimg .fc-txt{display:block;padding:7px 5px 2px}
+.filecard.hasimg .fc-txt b{max-width:none;font-size:12.5px;font-weight:500;color:#8A8A8A}
+.filecard.hasimg .fc-txt i{display:none}
+.filecard.hasimg img{width:100%;max-width:100%;margin:0;border-radius:10px}
 /* 보관함 */
 .libgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:4px}
 .libitem{display:block;border:1px solid #E8E8E8;border-radius:12px;overflow:hidden;background:#fff;
@@ -1709,14 +1716,15 @@ function fileCard(name, label){
   const href='/out/'+encodeURIComponent(name);
   const isImg=['png','jpg','jpeg','gif','webp'].includes(ext);
   const a=document.createElement('a');
-  a.className='filecard'; a.href=href; a.target='_blank'; a.rel='noopener';
+  a.className='filecard'+(isImg?' hasimg':''); a.href=href; a.target='_blank'; a.rel='noopener';
   a.innerHTML='<span class="fc-ico">'+fileIcon(ext)+'</span>'+
               '<span class="fc-txt"><b>'+esc(label||name)+'</b>'+
               '<i>'+esc(ext.toUpperCase()||'파일')+' · 내려받기</i></span>';
   if(isImg){
     const im=document.createElement('img');
     im.src=href; im.alt=label||name; im.loading='lazy';
-    a.appendChild(im);
+    // 사진은 위에 크게, 이름은 아래에 작게 (QR 코드를 폰으로 바로 스캔할 수 있게)
+    a.insertBefore(im, a.querySelector('.fc-txt'));
   }
   return a;
 }
@@ -3096,11 +3104,14 @@ function send(showText){
     const body={goal:(text||'이 첨부를 읽고 무엇인지 알려줘')+quoted, thread:curThread,
       shown:(showText||text)+(quoteShow||'')};
     if(paths&&paths.length) body.files=JSON.stringify(paths);
+    // 지금 작업이 돌고 있으면 큐에 쌓지 않고 그 작업에 바로 전한다
+    if(busy) body.followup='1';
     fetch('/task',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
       body:new URLSearchParams(body)})
      .then(r=>r.json()).then(j=>{
        if(!j.id){ bubble('sys','작업을 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.'); return; }
-       if(j.queued || busy){ toast('지금 하던 일이 끝나면 이어서 할게요'); }
+       if(j.note){ toast('일하는 중에 전달했어요'); }
+       else if(j.queued || busy){ toast('지금 하던 일이 끝나면 이어서 할게요'); }
        else { attachJob(j.id); }
      }).catch(()=>{
        bubble('sys','맥클에 닿지 못했어요. 연결을 확인하고 다시 보내 주세요.');
@@ -5737,7 +5748,29 @@ def api_ideas_dismiss(id: str = Form(...)):
 
 @app.post("/task")
 def task(goal: str = Form(...), model: str = Form(default=""), files: str = Form(default=""),
-         thread: str = Form(default="main"), shown: str = Form(default="")):
+         thread: str = Form(default="main"), shown: str = Form(default=""),
+         followup: str = Form(default="")):
+    # 작업이 도는 중에 보낸 말은 큐에 쌓지 않고 그 작업에 바로 전한다.
+    # (사람이 방금 말한 것을 5분 뒤에 처리하면 대화가 끊긴 것처럼 느껴진다)
+    if followup:
+        act = active_job()
+        run = {}
+        try:
+            rp = AGENT / "state" / "running.json"
+            if rp.exists():
+                run = json.loads(rp.read_text())
+        except Exception:
+            run = {}
+        if act and not run.get("auto"):
+            nf = AGENT / "state" / f"notes-{act}.jsonl"
+            try:
+                with nf.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"text": goal, "ts": time.time()},
+                                        ensure_ascii=False) + "\n")
+                store.append_message("user", shown.strip() or goal, thread=thread or "main")
+                return JSONResponse({"id": act, "note": True})
+            except Exception:
+                pass
     job_id = time.strftime("%H%M%S") + "-" + str(int(time.time() * 1000) % 10000)
     paths = []
     if files:
