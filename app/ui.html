@@ -188,6 +188,38 @@ header{
 #jumpbottom:active{transform:scale(.92)}
 #jumpbottom[hidden]{display:none}
 /* ---------- 작업 중 화면 미리보기(고정) ---------- */
+/* 작업 중 상단에 떠 있는 진행 알약 — 대화를 다른 데로 넘겨도 계속 보인다 */
+#fp{position:fixed;left:0;right:0;z-index:60;display:flex;justify-content:center;
+  pointer-events:none;padding:0 12px}
+#fp[hidden]{display:none}
+#fp .fp-card{pointer-events:auto;width:100%;max-width:420px;background:var(--card,#fff);
+  border:1px solid rgba(0,0,0,.07);border-radius:16px;box-shadow:0 6px 22px rgba(0,0,0,.13);
+  overflow:hidden}
+#fp .fp-top{display:flex;align-items:center;gap:9px;padding:11px 14px;cursor:pointer}
+#fp .fp-spin{width:14px;height:14px;flex:0 0 auto;border-radius:50%;
+  border:2px solid rgba(0,0,0,.13);border-top-color:var(--ok,#1a9c5b);animation:fpspin .9s linear infinite}
+@keyframes fpspin{to{transform:rotate(360deg)}}
+#fp .fp-t{min-width:0;flex:1 1 auto}
+#fp .fp-title{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#fp .fp-sub{font-size:11.5px;color:#8A8A8A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+#fp .fp-chev{flex:0 0 auto;color:#9A9A9A;transition:transform .18s}
+#fp.open .fp-chev{transform:rotate(180deg)}
+#fp .fp-body{display:none;padding:0 14px 12px}
+#fp.open .fp-body{display:block}
+#fp .fp-steps{max-height:38vh;overflow:auto;margin-bottom:8px}
+#fp .fp-st{font-size:12.5px;color:#4A4A4A;padding:4px 0 4px 14px;position:relative;line-height:1.45}
+#fp .fp-st:before{content:'';position:absolute;left:3px;top:11px;width:5px;height:5px;
+  border-radius:50%;background:#CFCFCF}
+#fp .fp-st.run{color:var(--ink,#1A1A1A);font-weight:500}
+#fp .fp-st.run:before{background:var(--ok,#1a9c5b)}
+#fp .fp-hint{font-size:11.5px;color:#9A9A9A;padding:6px 0 9px;border-top:1px solid rgba(0,0,0,.06);
+  display:flex;align-items:center;gap:6px}
+#fp .fp-hint:before{content:'';width:5px;height:5px;border-radius:50%;background:#D8D8D8;flex:0 0 auto}
+#fp .fp-acts{display:flex;gap:8px}
+#fp .fp-acts .btn{flex:1 1 auto;justify-content:center;font-size:13px;padding:9px 0}
+#fp.done .fp-spin{border-color:var(--ok,#1a9c5b);border-top-color:transparent;animation:none}
+#fp.done .fp-spin:after{content:'✓';display:block;font-size:11px;line-height:10px;
+  color:var(--ok,#1a9c5b);text-align:center;font-weight:700}
 #livepeek{flex:0 0 auto;padding:0 14px 6px;background:var(--bg)}
 #livepeek-toggle{
   display:block;width:100%;padding:0;border:1px solid var(--line-soft);
@@ -1187,6 +1219,26 @@ html[data-skin="pickle"] .btn.primary{
   </button>
   <div class="hstat" id="hstat"><span class="p"></span><span id="hstat-t">준비됨</span><span class="hmodel" id="hmodel" title="지금 쓰는 모델"></span></div>
 </header>
+<div id="fp" hidden>
+  <div class="fp-card">
+    <div class="fp-top" id="fp-top">
+      <span class="fp-spin"></span>
+      <div class="fp-t">
+        <div class="fp-title" id="fp-title">일하는 중</div>
+        <div class="fp-sub" id="fp-sub">생각하는 중…</div>
+      </div>
+      <svg class="fp-chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+    </div>
+    <div class="fp-body">
+      <div class="fp-steps" id="fp-steps"></div>
+      <div class="fp-hint">그동안 다른 얘기 하셔도 돼요. 여기로 바로 전해져요.</div>
+      <div class="fp-acts">
+        <button class="btn ghost" id="fp-stop">멈추기</button>
+        <button class="btn ghost" id="fp-goto">대화로 가기</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <div id="searchbar" hidden>
   <input id="q" type="search" placeholder="대화에서 찾기" autocomplete="off">
@@ -2181,8 +2233,12 @@ function attachJob(job, existing, jobTitleIn){
   });
   curJob=job; busy=true; sendBtn.disabled=false;
   setStat('run','작업 중');
-  const row=el('div','row ai'); const box=el('div','steps');
-  const det=el('details'); det.open=true;
+  fpStart(job, jobTitleIn||(job&&(job.title||job.name))||'');
+  const row=el('div','row ai'); row.classList.add('progress-row');
+  row.dataset.job=job;
+  const box=el('div','steps');
+  // 위쪽 알약이 진행을 보여 주므로 대화 안 카드는 접어 둔다(같은 내용이 두 번 보이지 않게)
+  const det=el('details'); det.open=false;
   const sum=el('summary');
   sum.appendChild(el('span','spin'));
   // 제목과 시작 시각을 함께 보여 준다(무슨 일이 언제부터 도는지 한눈에)
@@ -2207,7 +2263,7 @@ function attachJob(job, existing, jobTitleIn){
   // 화면 캡처는 진행 카드 안에 작게 넣는다(큰 그림이 내 질문을 밀어내지 않게)
   const img=null;   // 미리보기는 화면 아래 고정 패널(#livepeek)이 맡는다
   // 예약에서 넘어온 경우에는 이 카드를 화면 위에 앉힌다. 아니면 평소처럼 바닥으로.
-  if(focusMe){
+  if(false){   // 진행 카드는 위 알약이 보여 준다. 대화 위에 고정하면 빈 여백만 생긴다
     focusRow(row);
     setTimeout(()=>focusRow(row),260);
     setTimeout(()=>focusRow(row),900);
@@ -2235,6 +2291,7 @@ function attachJob(job, existing, jobTitleIn){
         // 끝난 카드에 '멈추기' 버튼이 남아 있으면 아직 도는 것처럼 보인다
         box.querySelectorAll('button.stop').forEach(b=>b.remove());
         busy=false; sendBtn.disabled=false; curJob=null; setStat('','준비됨');
+        fpDone(true);
         loadHistory();
       }
     }).catch(()=>{});
@@ -2247,13 +2304,13 @@ function attachJob(job, existing, jobTitleIn){
     if(e.kind==='step'){
       list.querySelectorAll('.st.run').forEach(n=>{n.classList.remove('run');n.classList.add('done');});
       const stxt=stepText(e);
-      if(stxt){ const d=el('div','st run',esc(stxt)); list.appendChild(d); }
+      if(stxt){ const d=el('div','st run',esc(stxt)); list.appendChild(d); fpStep(stxt); }
       setSum();
       if(img) img.hidden=false;
       setTimeout(refreshShot,400);
       scrollDown();
     } else if(e.kind==='log'){
-      list.appendChild(el('div','st',esc(e.text))); scrollDown();
+      list.appendChild(el('div','st',esc(e.text))); fpSub(e.text); scrollDown();
     } else if(e.kind==='need_cred'){
       if(credRecentlyDone(e.service)) return;
       setSum(); setStat('wait','입력 필요');
@@ -2272,6 +2329,7 @@ function attachJob(job, existing, jobTitleIn){
 }
 
 function finishJob(box,det,sum,list,answer,img,tick,nxt,model){
+  fpDone(true);
   if(tick) clearInterval(tick);
   if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
   if(stream){stream.close();stream=null;}
@@ -2754,7 +2812,12 @@ function send(showText){
       body:new URLSearchParams(body)})
      .then(r=>r.json()).then(j=>{
        if(!j.id){ bubble('sys','작업을 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.'); return; }
-       if(j.note){ toast('일하는 중에 전달했어요'); }
+       if(j.note){
+         toast('일하는 중에 전달했어요');
+         // 내 말을 진행 카드 아래로 내려 '내 말 → 답' 순서를 지킨다
+         const pr=curJob?log.querySelector('.progress-row[data-job="'+curJob+'"]'):null;
+         if(pr){ log.appendChild(pr); scrollDown(); }
+       }
        else if(j.queued || busy){ toast('지금 하던 일이 끝나면 이어서 할게요'); }
        else { attachJob(j.id); }
      }).catch(()=>{
@@ -4259,6 +4322,92 @@ function delLogin(service,account){
   fetch('/api/cred/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
     body:new URLSearchParams({service,account})}).then(()=>{toast('지웠어요');loadSettings();});
 }
+
+/* ---------- 작업 중 상단 진행 알약 ---------- */
+let fpJob=null, fpT0=0, fpTimer=null, fpTitleText='';
+function fpEl(id){ return document.getElementById(id); }
+function fpPlace(){
+  // 머리글 바로 아래에 앉힌다(스크롤해도 따라온다)
+  const box=fpEl('fp'), hd=document.querySelector('header');
+  if(!box||!hd) return;
+  const r=hd.getBoundingClientRect();
+  box.style.top=Math.round(Math.max(0,r.bottom)+6)+'px';
+  // 알약이 대화를 가리지 않게 그만큼 스크롤 영역을 아래로 줄인다.
+  // padding 은 스크롤 내용 안쪽 여백이라 바닥에서 보면 그대로 가린다 → margin 을 쓴다.
+  const pad = box.hidden ? 0 : (box.offsetHeight + 8);
+  const lg=document.getElementById('log');
+  if(lg) lg.style.marginTop = pad ? pad+'px' : '';
+}
+function fpTick(){
+  if(!fpJob) return;
+  const s=Math.round((Date.now()-fpT0)/1000);
+  const mm=Math.floor(s/60), ss=s%60;
+  const sub=fpEl('fp-sub');
+  if(sub && !sub.dataset.step){
+    sub.textContent='생각하는 중… '+(mm?mm+'분 ':'')+ss+'초';
+  }
+}
+function fpStart(job, title){
+  const box=fpEl('fp'); if(!box) return;
+  fpJob=job; fpT0=Date.now(); fpTitleText=(title||'').trim();
+  box.hidden=false; box.classList.remove('done','open');
+  fpEl('fp-title').textContent=fpTitleText||'일하는 중';
+  const sub=fpEl('fp-sub'); sub.dataset.step=''; sub.textContent='생각하는 중… 0초';
+  fpEl('fp-steps').innerHTML='';
+  fpPlace();
+  if(fpTimer) clearInterval(fpTimer);
+  fpTimer=setInterval(fpTick,1000);
+  if(typeof syncJumpBtn==='function'){ requestAnimationFrame(syncJumpBtn); }
+}
+function fpStep(txt){
+  if(!fpJob||!txt) return;
+  const list=fpEl('fp-steps'); if(!list) return;
+  list.querySelectorAll('.fp-st.run').forEach(n=>n.classList.remove('run'));
+  const d=document.createElement('div');
+  d.className='fp-st run'; d.textContent=txt;
+  list.appendChild(d);
+  list.scrollTop=list.scrollHeight;
+  const sub=fpEl('fp-sub');
+  sub.dataset.step='1'; sub.textContent=txt;
+}
+function fpSub(txt){
+  if(!fpJob) return;
+  const sub=fpEl('fp-sub'); if(sub && txt){ sub.dataset.step='1'; sub.textContent=txt; }
+}
+function fpDone(ok){
+  const box=fpEl('fp'); if(!box) return;
+  fpJob=null;
+  if(fpTimer){ clearInterval(fpTimer); fpTimer=null; }
+  if(ok===false){
+    const sub=fpEl('fp-sub'); if(sub){ sub.dataset.step='1'; sub.textContent='멈췄어요'; }
+    box.classList.add('done');
+    setTimeout(()=>{ if(!fpJob){ box.hidden=true; box.classList.remove('done','open'); fpPlace(); } },1800);
+    return;
+  }
+  box.classList.add('done');
+  const sub=fpEl('fp-sub'); if(sub){ sub.dataset.step='1'; sub.textContent='끝났어요'; }
+  setTimeout(()=>{ if(!fpJob){ box.hidden=true; box.classList.remove('done','open'); fpPlace(); } },1800);
+}
+if(fpEl('fp-top')){
+  fpEl('fp-top').onclick=()=>{ fpEl('fp').classList.toggle('open'); fpPlace(); };
+}
+if(fpEl('fp-goto')){
+  fpEl('fp-goto').onclick=()=>{
+    fpEl('fp').classList.remove('open');
+    if(curThread!=='main'){ setThread('main','기본 채팅'); }
+    go('chat'); jumpScroll(log.scrollHeight);
+  };
+}
+if(fpEl('fp-stop')){
+  fpEl('fp-stop').onclick=()=>{
+    const b=fpEl('fp-stop'); b.disabled=true; b.textContent='멈추는 중…';
+    const btn=document.createElement('button'); btn.className='btn ghost stop';
+    cancelJob(btn);
+    setTimeout(()=>{ b.disabled=false; b.textContent='멈추기'; },3000);
+  };
+}
+window.addEventListener('resize',fpPlace);
+window.addEventListener('scroll',()=>{ if(fpJob||!fpEl('fp').hidden) fpPlace(); },{passive:true});
 
 /* ---------- 작업 중 화면 미리보기 ---------- */
 let peekTimer=null;
