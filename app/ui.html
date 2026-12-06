@@ -1600,7 +1600,9 @@ function setRunModel(name){
     const local=!/^gemini-/.test(RUNMODEL);
     setModelChip(RUNMODEL, local);
   }else{
-    setModelChip(ENGINE_MODEL.name, ENGINE_MODEL.local);
+    // 작업이 끝나면 늘 설정값으로 돌아온다. 설정을 아직 못 받았으면 받아 온다.
+    if(ENGINE_MODEL.name) setModelChip(ENGINE_MODEL.name, ENGINE_MODEL.local);
+    else loadModelChip();
   }
 }
 function setStat(mode,text){
@@ -4252,6 +4254,7 @@ function pollState(){
     }
     if(!h.active && curJob){
       // 작업이 끝났는데 화면이 못 받았으면 다시 그린다
+      setRunModel('');          // 배지는 곧바로 설정값으로 되돌린다
       setTimeout(()=>{ if(chatview.style.display!=='none') loadHistory(); }, 800);
     }
   }).catch(()=>{ setNet(true); });

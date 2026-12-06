@@ -1305,7 +1305,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
         if restricted:
             # 게스트: 자기 자리(AGENT_HOME)의 기억·목표·예약만 본다. 주인 것은 안 본다.
             sys_prompt = GUEST_SYSTEM + \
-                "\n\n[너의 기억]\n" + store.read_memory()[:2000]
+                "\n\n[너의 기억]\n" + store.read_memory()[:6000]
             gp = store.goals_prompt()
             if gp:
                 sys_prompt += "\n\n[네가 등록한 목표]\n" + gp
@@ -1334,7 +1334,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                "\n맞는 일이면 skill(이름) 로 먼저 읽고 그 순서대로 해라.")
 
             skills = store.read_skills(goal)
-            dyn = "\n\n[사용자에 대해 기억하는 것]\n" + store.read_memory()[:2000]
+            dyn = "\n\n[사용자에 대해 기억하는 것]\n" + store.read_memory()[:6000] + "\n\n[주소 규칙] 기억에 적힌 사이트 주소를 그대로 써라. 주소를 지어내지 마라. 기억에 없으면 사이트 이름으로 검색해 실제 주소를 확인한 뒤 열어라."
             gp = store.goals_prompt()
             if gp:
                 dyn += "\n\n[사용자가 이루려는 목표]\n" + gp + \
