@@ -364,6 +364,39 @@ def running_info():
         return None
 
 
+def drop_stale_handoff():
+    """새 지시가 들어오면 멈춰 있던 '사람 차례' 요청을 버린다.
+
+    사용자가 다른 말을 새로 했으면 그 카드는 이미 지나간 일이다.
+    (2026-12-06: 대화가 끝났는데 '제출 버튼을 눌러주세요' 카드가 남아 있었다)
+    """
+    dropped = []
+    for f in sorted(WAITING.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            d = {}
+        if (d.get("kind") or "") != "handoff":
+            continue
+        try:
+            f.unlink()
+            dropped.append(f.stem)
+        except Exception:
+            pass
+    if dropped:
+        for f in HANDOFF.glob("req-*.json"):
+            try:
+                f.unlink()
+            except Exception:
+                pass
+        for name in ("done", "choice.txt"):
+            try:
+                (HANDOFF / name).unlink()
+            except Exception:
+                pass
+    return dropped
+
+
 def active_job():
     r = running_info()
     if r and r.get("alive") and r.get("job"):
@@ -6094,6 +6127,7 @@ def task(goal: str = Form(...), model: str = Form(default=""), files: str = Form
                 return JSONResponse({"id": act, "note": True})
             except Exception:
                 pass
+    drop_stale_handoff()
     job_id = time.strftime("%H%M%S") + "-" + str(int(time.time() * 1000) % 10000)
     paths = []
     if files:
