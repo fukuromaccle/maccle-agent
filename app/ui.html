@@ -2019,19 +2019,29 @@ function renderHistory(items){
      위로 올리면 그때 예전 것을 붙인다(읽던 자리는 지킨다). */
   log.innerHTML='';
   HIST_ALL=items.slice();
+  /* 이미 서버에서 더 받아 둔 옛 대화는 새 응답보다 앞선 것만 남겨 붙인다. */
+  if(HIST_OLD.length && items.length){
+    const firstTs=items[0].ts||0;
+    const older=HIST_OLD.filter(m=>(m.ts||0)<firstTs);
+    if(older.length) HIST_ALL=older.concat(HIST_ALL);
+  }
   if(!items.length){ emptyState(); return; }
-  const CHUNK=Math.max(40, Math.min(HIST_SHOWN||0, items.length));
+  const CHUNK=Math.max(40, Math.min(HIST_SHOWN||0, HIST_ALL.length));
   HIST_SHOWN=0;
-  const tail=items.slice(-CHUNK);
+  const tail=HIST_ALL.slice(-CHUNK);
   const top=el('div','loadmore'); top.id='loadmore';
   top.innerHTML='<button class="lm-btn" onclick="loadOlder()">이전 대화 더 보기</button>';
   log.appendChild(top);
   HIST_TOP=top;
   renderChunk(tail,true);
   HIST_SHOWN=tail.length;
+  updateLoadMore();
   afterRenderP(items, fresh, remembered, keepTop, keepStill);
 }
 let HIST_ALL=[], HIST_SHOWN=0, HIST_TOP=null, HIST_LOADING=false;
+/* 서버에서 거꾸로 더 받아 둔 옛 메시지. 새 메시지가 와서 다시 그려도
+   이건 남겨서 사용자가 불러 둔 옛 대화가 사라지지 않게 한다. */
+let HIST_OLD=[], HIST_SERVER_DONE=false;
 function renderChunk(list, bottom){
   const frag=document.createDocumentFragment();
   let lastDay=null;
@@ -2078,10 +2088,24 @@ function renderChunk(list, bottom){
   else if(anchor) log.insertBefore(frag, anchor);
   else log.appendChild(frag);
 }
+function updateLoadMore(){
+  if(!HIST_TOP) return;
+  const restN=HIST_ALL.length-HIST_SHOWN;
+  if(restN>0){
+    HIST_TOP.innerHTML='<button class="lm-btn" onclick="loadOlder()">이전 대화 더 보기 ('+
+      restN+'개)</button>';
+  } else if(!HIST_SERVER_DONE){
+    HIST_TOP.innerHTML='<button class="lm-btn" onclick="loadOlder()">이전 대화 더 불러오기</button>';
+  } else {
+    HIST_TOP.remove();
+  }
+}
 function loadOlder(){
   if(HIST_LOADING) return;
   const rest=HIST_ALL.slice(0, HIST_ALL.length-HIST_SHOWN);
-  if(!rest.length){ if(HIST_TOP) HIST_TOP.remove(); return; }
+  /* 이미 받아 둔 것도 다 그렸으면 서버에 옛 대화를 더 달라고 한다.
+     예전엔 여기서 버튼을 지워, 300개보다 앞의 대화는 볼 길이 없었다. */
+  if(!rest.length){ loadOlderFromServer(); return; }
   const chunk=rest.slice(-40);
   HIST_LOADING=true;
   const keepH=log.scrollHeight, keepTop=log.scrollTop;
@@ -2090,12 +2114,29 @@ function loadOlder(){
   HIST_SHOWN+=chunk.length;
   log.scrollTop = keepTop + (log.scrollHeight - keepH);
   log.style.scrollBehavior='';
-  if(HIST_SHOWN>=HIST_ALL.length){ if(HIST_TOP) HIST_TOP.remove(); }
-  else if(HIST_TOP){
-    HIST_TOP.innerHTML='<button class="lm-btn" onclick="loadOlder()">이전 대화 더 보기 ('+
-      (HIST_ALL.length-HIST_SHOWN)+'개)</button>';
-  }
+  updateLoadMore();
   HIST_LOADING=false;
+}
+function loadOlderFromServer(){
+  if(HIST_LOADING) return;
+  if(HIST_SERVER_DONE){ updateLoadMore(); return; }
+  HIST_LOADING=true;
+  const offset=HIST_ALL.length;
+  fetch('/api/history?thread='+encodeURIComponent(curThread)+'&limit=60&offset='+offset)
+    .then(r=>r.json()).then(h=>{
+      HIST_LOADING=false;
+      const got=(h.items||[]).filter(m=>!(m.job&&m.role==='assistant'&&m.done===false));
+      if(!got.length){ HIST_SERVER_DONE=true; updateLoadMore(); return; }
+      const keepH=log.scrollHeight, keepTop=log.scrollTop;
+      log.style.scrollBehavior='auto';
+      HIST_OLD=got.concat(HIST_OLD);
+      HIST_ALL=got.concat(HIST_ALL);
+      renderChunk(got,false);
+      HIST_SHOWN+=got.length;
+      log.scrollTop = keepTop + (log.scrollHeight - keepH);
+      log.style.scrollBehavior='';
+      updateLoadMore();
+    }).catch(()=>{ HIST_LOADING=false; });
 }
 function afterRenderP(items, fresh, remembered, keepTop, keepStill){
   // 마지막 것만 동작을 보인다
