@@ -1945,7 +1945,9 @@ function renderChunk(list, bottom){
   list.forEach(m=>{
     // 아직 끝나지 않은 작업의 '생각 중…' 기록은 일반 말풍선으로 그리지 않는다.
     // 그리면 진행 카드와 겹쳐 '생각 중' 말풍선이 두 개로 보인다.
-    if(m.job && m.role==='assistant' && !m.done) return;
+    /* 진행 중인 작업의 '생각 중…' 만 숨긴다. 예전 기록에는 done 이 없어서
+       !m.done 으로 보면 이미 끝난 예약 답까지 새로고침 때 사라졌다. */
+    if(m.job && m.role==='assistant' && m.done===false) return;
     const day=dayLabel(m.ts);
     if(day && day!==lastDay){
       frag.appendChild(el('div','daysep',esc(day)));
@@ -3620,11 +3622,13 @@ function runSched(id){
     .then(r=>r.json()).then(j=>{
       if(j.ok){
         toast('지금 실행할게요. 결과는 대화에 남아요');
-        // 실행한 예약의 진행 카드 자리로 정확히 넘어간다(엉뚱한 위치 금지)
-        wantFocus=true;
+        // 대화 맨 아래로 간다. 카드를 화면 위에 고정하면 아래 빈 여백이
+        // 화면을 가득 채워 '긴 공백'처럼 보였다(2026-12-06).
+        wantFocus=false;
         go('chat',{bottom:true});
-        setTimeout(()=>{ if(wantFocus) focusLast(); },900);
-        setTimeout(()=>{ if(wantFocus) focusLast(); },2600);
+        // 곧바로 한 번 더 내려가 내 말풍선·진행 카드가 보이게 한다
+        setTimeout(()=>{ if(curTab==='chat'){ jumpScroll(log.scrollHeight); } },600);
+        setTimeout(()=>{ if(curTab==='chat'){ jumpScroll(log.scrollHeight); } },2000);
       }
       else toast(j.reason||'실행하지 못했어요');
     }).catch(()=>toast('실행하지 못했어요'));

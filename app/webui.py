@@ -2299,7 +2299,9 @@ function renderChunk(list, bottom){
   list.forEach(m=>{
     // 아직 끝나지 않은 작업의 '생각 중…' 기록은 일반 말풍선으로 그리지 않는다.
     // 그리면 진행 카드와 겹쳐 '생각 중' 말풍선이 두 개로 보인다.
-    if(m.job && m.role==='assistant' && !m.done) return;
+    /* 진행 중인 작업의 '생각 중…' 만 숨긴다. 예전 기록에는 done 이 없어서
+       !m.done 으로 보면 이미 끝난 예약 답까지 새로고침 때 사라졌다. */
+    if(m.job && m.role==='assistant' && m.done===false) return;
     const day=dayLabel(m.ts);
     if(day && day!==lastDay){
       frag.appendChild(el('div','daysep',esc(day)));
@@ -3974,11 +3976,13 @@ function runSched(id){
     .then(r=>r.json()).then(j=>{
       if(j.ok){
         toast('지금 실행할게요. 결과는 대화에 남아요');
-        // 실행한 예약의 진행 카드 자리로 정확히 넘어간다(엉뚱한 위치 금지)
-        wantFocus=true;
+        // 대화 맨 아래로 간다. 카드를 화면 위에 고정하면 아래 빈 여백이
+        // 화면을 가득 채워 '긴 공백'처럼 보였다(2026-12-06).
+        wantFocus=false;
         go('chat',{bottom:true});
-        setTimeout(()=>{ if(wantFocus) focusLast(); },900);
-        setTimeout(()=>{ if(wantFocus) focusLast(); },2600);
+        // 곧바로 한 번 더 내려가 내 말풍선·진행 카드가 보이게 한다
+        setTimeout(()=>{ if(curTab==='chat'){ jumpScroll(log.scrollHeight); } },600);
+        setTimeout(()=>{ if(curTab==='chat'){ jumpScroll(log.scrollHeight); } },2000);
       }
       else toast(j.reason||'실행하지 못했어요');
     }).catch(()=>toast('실행하지 못했어요'));
@@ -4828,6 +4832,7 @@ def api_history(thread: str = "main"):
         prog = [e for e in job_events(act) if e.get("kind") == "step"]
         if not paused and not any(m.get("job") == act for m in msgs):
             msgs.append({"role": "assistant", "text": "생각 중…", "job": act,
+                         "done": False,
                          "thread": thread, "ts": time.time()})
     run = running_info()
     # 로그인 카드는 "지금 그 작업이 실제로 기다리고 있을 때"만 띄운다.
@@ -5077,10 +5082,22 @@ def api_schedule_run(id: str = Form(...)):
         return JSONResponse({"ok": False, "reason": "없는 예약이에요"}, status_code=404)
     d = json.loads(f.read_text())
     jid = f"{id}-now-{time.strftime('%H%M%S')}"
+    # 큐가 잡기까지 몇 초 걸린다. 그동안 화면이 비어 보이지 않도록
+    # 누른 즉시 내 말풍선과 '생각 중' 말풍선을 남긴다.
+    _title = d.get("title", "")
+    try:
+        store.append_message(
+            "user", "「%s」 예약을 지금 실행해 주세요." % (_title or d["goal"][:20]))
+        store.ensure_progress_message(jid, "생각 중…", _title)
+    except Exception:
+        pass
     (QUEUE / f"{jid}.json").write_text(json.dumps({
         "id": jid, "goal": d["goal"], "model": d.get("model", DEFAULT_MODEL),
         "max_steps": int(d.get("max_steps", 22)),
         "scheduled": id, "title": d.get("title", ""),
+        # 예약 탭에서 '지금 실행'을 누른 것은 사람이 시킨 일이다.
+        # 자동 실행과 똑같이 다루면 내 말풍선이 없고 결과가 '안 읽음'으로만 남는다.
+        "manual": True,
     }, ensure_ascii=False))
     return JSONResponse({"ok": True, "id": jid})
 
