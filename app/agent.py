@@ -1955,8 +1955,8 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
 
             if name == "mac_app":
                 why = (args.get("why") or "").strip()
-                if why:
-                    emit("log", text=f"맥 앱 조작: {why}")
+                # '왜' 는 진행 카드의 단계 줄에 함께 보여 준다.
+                # 여기서 log 로 또 찍으면 같은 말이 두 줄로 겹친다(2026-12-06).
                 code = args.get("code") or ""
                 lang = (args.get("lang") or "applescript").strip()
                 if not code.strip():

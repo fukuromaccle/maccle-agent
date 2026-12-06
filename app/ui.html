@@ -2110,6 +2110,12 @@ function stepText(e){
   if(e.tool==='scroll'||e.tool==='read') return '';
   if(e.tool==='remember'&&a.fact) return lab+' — '+(a.fact||'').slice(0,30);
   if(e.tool==='add_schedule'&&a.goal) return lab+' — '+(a.goal||'').slice(0,30);
+  if(e.tool==='mac_app'){
+    // 이유는 첫 문장만. 길면 단계 목록이 이유 설명으로 가득 찬다.
+    const w=((a.why||'').trim().split(/[.。]/)[0]||'').trim();
+    if(!w) return lab;
+    return lab+' — '+(w.length>52?w.slice(0,50)+'…':w);
+  }
   return lab;
 }
 
