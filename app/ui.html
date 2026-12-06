@@ -216,6 +216,10 @@ header{
   display:flex;align-items:center;gap:6px}
 #fp .fp-hint:before{content:'';width:5px;height:5px;border-radius:50%;background:#D8D8D8;flex:0 0 auto}
 #fp .fp-acts{display:flex;gap:8px}
+#fp .fp-acts .btn{flex:1 1 0}
+#fp .fp-acts .btn.danger{color:#C0392B;border-color:rgba(192,57,43,.35)}
+#fp .fp-acts .btn.danger.arm{background:#C0392B;color:#fff;border-color:#C0392B;font-weight:600}
+.btn.stop.arm{background:#C0392B;color:#fff;border-color:#C0392B;font-weight:600}
 #fp .fp-acts .btn{flex:1 1 auto;justify-content:center;font-size:13px;padding:9px 0}
 #fp.done .fp-spin{border-color:var(--ok,#1a9c5b);border-top-color:transparent;animation:none}
 #fp.done .fp-spin:after{content:'✓';display:block;font-size:11px;line-height:10px;
@@ -1233,8 +1237,8 @@ html[data-skin="pickle"] .btn.primary{
       <div class="fp-steps" id="fp-steps"></div>
       <div class="fp-hint">그동안 다른 얘기 하셔도 돼요. 여기로 바로 전해져요.</div>
       <div class="fp-acts">
-        <button class="btn ghost" id="fp-stop">멈추기</button>
         <button class="btn ghost" id="fp-goto">대화로 가기</button>
+        <button class="btn ghost danger" id="fp-stop">멈추기</button>
       </div>
     </div>
   </div>
@@ -2410,8 +2414,22 @@ function finishJob(box,det,sum,list,answer,img,tick,nxt,model){
 }
 
 /* ---------- 작업 취소 ---------- */
+let jobStopArm=0;
 function cancelJob(btn){
-  if(btn){btn.disabled=true;btn.textContent='멈추는 중…';}
+  /* 카드 안의 멈추기도 한 번 더 눌러야 실제로 취소한다 */
+  if(btn && !btn.classList.contains('arm')){
+    if(Date.now()-jobStopArm>3000) jobStopArm=0;
+    btn.classList.add('arm');
+    btn.textContent='한 번 더 누르면 멈춰요';
+    clearTimeout(window.__jobStopT);
+    window.__jobStopT=setTimeout(()=>{
+      jobStopArm=0;
+      if(btn){ btn.classList.remove('arm'); btn.textContent='멈추기'; }
+    },3000);
+    jobStopArm=Date.now();
+    return;
+  }
+  if(btn){ btn.classList.remove('arm'); btn.disabled=true;btn.textContent='멈추는 중…';}
   fetch('/api/cancel',{method:'POST'}).then(r=>r.json()).then(j=>{
     if(!j.ok){toast(j.reason||'진행 중인 작업이 없어요');if(btn){btn.disabled=false;btn.textContent='멈추기';}return;}
     toast('멈추라고 했어요');
@@ -4465,10 +4483,29 @@ if(fpEl('fp-goto')){
     go('chat'); jumpScroll(log.scrollHeight);
   };
 }
+/* 멈추기는 되돌릴 수 없고, 손이 미끄러져 눌리기 쉬운 자리다.
+   한 번 누르면 3초 동안 '한 번 더 누르면 멈춰요' 로 바뀌고,
+   그 안에 다시 눌러야 실제로 취소한다. 3초가 지나면 저절로 풀린다. */
+let fpStopArm=0;
 if(fpEl('fp-stop')){
-  fpEl('fp-stop').onclick=()=>{
+  fpEl('fp-stop').onclick=(ev)=>{
+    if(ev){ ev.stopPropagation(); }
     const b=fpEl('fp-stop');
-    if(b.disabled) return;                 // 두 번 눌러도 한 번만 보낸다
+    if(b.disabled) return;
+    const now=Date.now();
+    if(!fpStopArm || now-fpStopArm>3000){
+      fpStopArm=now;
+      b.classList.add('arm');
+      b.textContent='한 번 더 누르면 멈춰요';
+      clearTimeout(window.__fpStopT);
+      window.__fpStopT=setTimeout(()=>{
+        fpStopArm=0;
+        if(b){ b.classList.remove('arm'); b.textContent='멈추기'; }
+      },3000);
+      return;
+    }
+    clearTimeout(window.__fpStopT); fpStopArm=0;
+    b.classList.remove('arm');
     b.disabled=true; b.textContent='멈추는 중…';
     const back=()=>{ b.disabled=false; b.textContent='멈추기'; };
     fetch('/api/cancel',{method:'POST'}).then(r=>r.json()).then(j=>{
