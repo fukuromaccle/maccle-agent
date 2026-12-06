@@ -627,8 +627,8 @@ header{
 #fp{position:fixed;left:0;right:0;z-index:60;display:flex;justify-content:center;
   pointer-events:none;padding:0 12px}
 #fp[hidden]{display:none}
-#fp .fp-card{pointer-events:auto;width:100%;max-width:420px;background:var(--card,#fff);
-  border:1px solid rgba(0,0,0,.07);border-radius:16px;box-shadow:0 6px 22px rgba(0,0,0,.13);
+#fp .fp-card{pointer-events:auto;width:100%;max-width:420px;background:var(--surface);
+  border:1px solid var(--line);border-radius:16px;box-shadow:0 6px 22px rgba(0,0,0,.13);
   overflow:hidden}
 #fp .fp-top{display:flex;align-items:center;gap:9px;padding:11px 14px;cursor:pointer}
 #fp .fp-spin{width:14px;height:14px;flex:0 0 auto;border-radius:50%;
@@ -636,20 +636,20 @@ header{
 @keyframes fpspin{to{transform:rotate(360deg)}}
 #fp .fp-t{min-width:0;flex:1 1 auto}
 #fp .fp-title{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#fp .fp-sub{font-size:11.5px;color:#8A8A8A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
-#fp .fp-chev{flex:0 0 auto;color:#9A9A9A;transition:transform .18s}
+#fp .fp-sub{font-size:11.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+#fp .fp-chev{flex:0 0 auto;color:var(--ink-3);transition:transform .18s}
 #fp.open .fp-chev{transform:rotate(180deg)}
 #fp .fp-body{display:none;padding:0 14px 12px}
 #fp.open .fp-body{display:block}
 #fp .fp-steps{max-height:38vh;overflow:auto;margin-bottom:8px}
-#fp .fp-st{font-size:12.5px;color:#4A4A4A;padding:4px 0 4px 14px;position:relative;line-height:1.45}
+#fp .fp-st{font-size:12.5px;color:var(--ink-2);padding:4px 0 4px 14px;position:relative;line-height:1.45}
 #fp .fp-st:before{content:'';position:absolute;left:3px;top:11px;width:5px;height:5px;
   border-radius:50%;background:#CFCFCF}
 #fp .fp-st.run{color:var(--ink,#1A1A1A);font-weight:500}
 #fp .fp-st.run:before{background:var(--ok,#1a9c5b)}
-#fp .fp-hint{font-size:11.5px;color:#9A9A9A;padding:6px 0 9px;border-top:1px solid rgba(0,0,0,.06);
+#fp .fp-hint{font-size:11.5px;color:var(--ink-3);padding:6px 0 9px;border-top:1px solid rgba(0,0,0,.06);
   display:flex;align-items:center;gap:6px}
-#fp .fp-hint:before{content:'';width:5px;height:5px;border-radius:50%;background:#D8D8D8;flex:0 0 auto}
+#fp .fp-hint:before{content:'';width:5px;height:5px;border-radius:50%;background:var(--ink-3);flex:0 0 auto}
 #fp .fp-acts{display:flex;gap:8px}
 #fp .fp-acts .btn{flex:1 1 0}
 #fp .fp-acts .btn.danger{color:#C0392B;border-color:rgba(192,57,43,.35)}
@@ -1170,6 +1170,11 @@ details.kcard .card-m{margin-top:0}
   transition:transform .25s,opacity .25s;pointer-events:none;white-space:nowrap;
 }
 #offline.on{transform:translate(-50%,0);opacity:1}
+/* 어두운 화면에서는 경고색 면을 어둡게 눌러 눈부심을 줄인다 */
+html[data-theme="dark"] #offline{background:var(--warn-bg);color:var(--warn);border:1px solid var(--line)}
+@media (prefers-color-scheme:dark){
+  html:not([data-theme="light"]) #offline{background:var(--warn-bg);color:var(--warn);border:1px solid var(--line)}
+}
 
 /* toast */
 #toast{
@@ -1555,14 +1560,14 @@ details.kcard .card-m{margin-top:0}
 .filecard.hasimg img{width:100%;max-width:100%;margin:0;border-radius:10px}
 /* 보관함 */
 .libgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:4px}
-.libitem{display:block;border:1px solid #E8E8E8;border-radius:12px;overflow:hidden;background:#fff;
-  text-decoration:none;color:inherit;transition:border-color .15s,box-shadow .15s}
-.libitem:hover{border-color:#C9C9C9;box-shadow:0 2px 10px rgba(0,0,0,.06)}
-.li-thumb{height:104px;display:flex;align-items:center;justify-content:center;background:#FAFAFA;overflow:hidden}
+.libitem{display:block;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--surface);
+  text-decoration:none;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+.libitem:hover{border-color:var(--ink-3);box-shadow:0 2px 10px rgba(0,0,0,.12)}
+.li-thumb{height:104px;display:flex;align-items:center;justify-content:center;background:var(--surface-2);overflow:hidden}
 .li-thumb img{width:100%;height:100%;object-fit:cover}
 .li-ico{font-size:34px}
 .li-name{font-size:13px;font-weight:600;padding:9px 10px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.li-meta{font-size:11px;color:#8A8A8A;padding:0 10px 10px}
+.li-meta{font-size:11px;color:var(--ink-3);padding:0 10px 10px}
 @media(max-width:430px){ .libgrid{grid-template-columns:repeat(2,1fr);gap:10px} .li-thumb{height:92px} }
 /* ---------- 피클 테마 (data-skin="pickle") ---------- */
 html[data-skin="pickle"]{
