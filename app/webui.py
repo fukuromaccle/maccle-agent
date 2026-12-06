@@ -1935,11 +1935,27 @@ function setModelChip(name,isLocal){
   if(_hs) _hs.classList.toggle('has-model', !!name);
   el2.title=(isLocal?'로컬 LLM · ':'API · ')+name;
 }
+let ENGINE_MODEL={name:'',local:false};
 function loadModelChip(){
   fetch('/api/engine').then(r=>r.json()).then(d=>{
     const e=d.engine||{};
-    setModelChip(e.mode==='local'?e.model:e.apiModel, e.mode==='local');
+    ENGINE_MODEL={name:(e.mode==='local'?e.model:e.apiModel)||'', local:e.mode==='local'};
+    // 작업이 도는 중이면 그 작업의 모델을 그대로 둔다(설정값으로 덮지 않는다)
+    if(!RUNMODEL) setModelChip(ENGINE_MODEL.name, ENGINE_MODEL.local);
   }).catch(()=>{});
+}
+/* 예약은 예약마다 모델이 다를 수 있다. 작업이 도는 동안 헤더에는
+   설정값이 아니라 '실제로 도는 모델'을 보여 준다. */
+let RUNMODEL='';
+function setRunModel(name){
+  if((name||'')===RUNMODEL) return;
+  RUNMODEL=name||'';
+  if(RUNMODEL){
+    const local=!/^gemini-/.test(RUNMODEL);
+    setModelChip(RUNMODEL, local);
+  }else{
+    setModelChip(ENGINE_MODEL.name, ENGINE_MODEL.local);
+  }
 }
 function setStat(mode,text){
   hstat.className='hstat'+(mode?' '+mode:'');
@@ -4583,6 +4599,8 @@ function pollState(){
     // 화면 미리보기는 '작업이 도는 동안' 켠다(카드 상태와 무관하게)
     // 화면 미리보기는 '브라우저를 실제로 쓰는 작업'에만 띄운다.
     setPeek(!!h.active && !!h.browser && chatview.style.display!=='none');
+    // 우상단 모델 배지: 도는 작업이 있으면 그 작업의 모델, 없으면 설정값
+    setRunModel(h.active ? (h.runModel||'') : '');
     if(h.active && !curJob && !h.auto && chatview.style.display!=='none'){
       attachJob(h.active, h.progress||[]);
     }
@@ -4878,6 +4896,8 @@ def api_history(thread: str = "main"):
             "waiting": wait, "keyOk": has_key(),
             "running": bool(run and run.get("alive")),
             "auto": bool((run or {}).get("auto")),
+            # 지금 도는 작업의 모델(예약별로 다를 수 있다). 없으면 화면이 설정값을 쓴다.
+            "runModel": (run or {}).get("model") or "",
             "step": (run or {}).get("step"), "note": (run or {}).get("note"),
             # 화면 미리보기는 브라우저를 실제로 건드린 작업에만 띄운다
             "browser": bool((run or {}).get("browser"))}
