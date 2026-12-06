@@ -286,7 +286,13 @@ TOOLS = [{
                       "description": "무엇을 도와드려야 하는지 고르세요. 화면에 맞는 카드가 뜹니다. "
                                      "login(로그인·아이디/비밀번호) · identify(본인인증·간편인증·인증서·SMS) · "
                                      "captcha(캡차·로봇확인) · payment(결제·신청 확정) · select(목록·선택 상자에서 사람이 골라야 함) · "
-                                     "form(입력 폼을 사람이 채워야 함) · other(그 밖)"}},
+                                     "form(입력 폼을 사람이 채워야 함) · other(그 밖)"},
+             "options": {"type": "ARRAY", "items": {"type": "STRING"},
+                         "description": "사람에게 고를 것이 있으면 보기를 2~4개 적는다. 채팅에 번호 버튼 카드로 떠서 "
+                                        "사용자가 누르면 그 글이 답으로 온다. 예: '네이버페이 6자리 비밀번호 직접 입력 (화면 인계)', "
+                                        "'카카오페이로 바꿔서 카톡으로 승인'. 고를 것이 없으면 비운다."},
+             "recommend": {"type": "INTEGER",
+                           "description": "options 중 네가 권하는 번호(1부터). 확실히 나은 것이 있을 때만. 없으면 0."}},
              "required": ["reason"]}},
         {"name": "login_with_saved", "description": "키체인에 저장된 아이디·비밀번호로 지금 화면의 로그인 폼을 채우고 제출한다. 비밀번호는 네가 보지 않는다.",
          "parameters": {"type": "OBJECT", "properties": {
@@ -1236,19 +1242,32 @@ def _sched_summary(goal, limit=70):
     return s or str(goal or "")[:limit]
 
 
-def do_handoff(page, reason, emit, wait=False, kind="other"):
+def do_handoff(page, reason, emit, wait=False, kind="other", options=None, recommend=0):
     done_flag = HANDOFF / "done"
     if done_flag.exists():
         done_flag.unlink()
+    # 지난번 고른 답이 이번 답으로 새지 않게 지운다
+    try:
+        (HANDOFF / "choice.txt").unlink()
+    except Exception:
+        pass
     shot = OUT / f"handoff-{int(time.time())}.png"
     try:
         page.screenshot(path=str(shot))
     except Exception:
         pass
+    rec = {"reason": reason, "url": page.url, "shot": str(shot),
+           "kind": (kind or "other")}
+    _opts = [o for o in (options or []) if str(o).strip()][:4]
+    if _opts:
+        rec["options"] = _opts
+        rec["recommend"] = int(recommend or 0)
     (HANDOFF / f"req-{int(time.time())}.json").write_text(json.dumps(
-        {"reason": reason, "url": page.url, "shot": str(shot),
-         "kind": (kind or "other")}, ensure_ascii=False))
-    emit("handoff", reason=reason, url=page.url, kind=(kind or "other"))
+        rec, ensure_ascii=False))
+    # 'kind' 는 사건 종류(handoff)라 카드 종류는 hkind 로 넘긴다.
+    # 예전엔 kind= 로 넘겨 사건 종류를 덮어써서 SSE handoff 가 화면에 안 닿았다.
+    emit("handoff", reason=reason, url=page.url, hkind=(kind or "other"),
+         options=_opts, recommend=int(recommend or 0))
     print(f"=== 사람 필요: {reason} ===", flush=True)
     if not wait:
         return
@@ -1398,6 +1417,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             emit("log", text="사람의 입력을 받았습니다. 이어서 진행합니다.")
             pend = st.get("pending")
             note = ("사용자가 필요한 조치를 마쳤다. 화면을 다시 확인하고 목표를 이어서 진행해라.")
+            # 채팅 카드에서 보기를 골랐으면 그 글이 사용자의 답이다
+            try:
+                _c = (HANDOFF / "choice.txt").read_text(encoding="utf-8").strip()
+            except Exception:
+                _c = ""
+            if _c:
+                note += "\n사용자가 고른 것: " + _c
             if pend:
                 contents.append({"role": "user", "parts": [{"functionResponse": {
                     "name": pend, "response": {"result": note}}}]})
@@ -2070,7 +2096,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 hkind = (args.get("kind") or "").strip().lower()
                 if hkind not in ("login", "identify", "captcha", "payment", "select", "form", "other"):
                     hkind = _guess_handoff_kind(reason, page.url)
-                do_handoff(page, reason, emit, wait=False, kind=hkind)
+                _opts = [str(o).strip() for o in (args.get("options") or []) if str(o).strip()][:4]
+                try:
+                    _rec = int(args.get("recommend") or 0)
+                except Exception:
+                    _rec = 0
+                do_handoff(page, reason, emit, wait=False, kind=hkind,
+                           options=_opts, recommend=_rec)
                 if job_id:
                     save_state(job_id, goal, model, step, contents, history,
                                page.url, pending=name)

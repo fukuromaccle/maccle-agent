@@ -274,6 +274,10 @@ header{
 .stepslog summary{cursor:pointer;color:var(--ink-3);list-style:none}
 .stepslog summary::-webkit-details-marker{display:none}
 .stepslog .st{font-size:12.5px;color:var(--ink-3);padding:3px 0 3px 12px}
+.steps summary{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.steps summary .stime{margin-left:auto;font-size:11px;color:var(--ink-3);font-weight:400}
+.steps .jobtitle{font-size:12.5px;font-weight:700;color:var(--ink-2);
+  padding:0 0 4px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row.hassteps .msgcol{display:flex;flex-direction:column;max-width:min(92%,640px);min-width:0}
 .st.done:before{background:var(--ok)}
 .shot{
@@ -554,6 +558,22 @@ textarea::placeholder{color:var(--ink-3)}
 .ho .ho-t svg{width:17px;height:17px;stroke:var(--warn);fill:none;stroke-width:2;stroke-linecap:round}
 .ho .m{font-size:13px;color:var(--ink-2);line-height:1.6;margin-top:4px;word-break:break-all}
 .ho .m.dim{color:var(--ink-3);font-size:12.5px}
+/* 사람에게 고를 것이 있을 때: 번호 버튼 카드 */
+.ho-opt{display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+  padding:13px 14px;margin:6px 0;border:1px solid var(--line);border-radius:14px;
+  background:var(--surface);color:var(--ink);font:inherit;font-size:13.5px;line-height:1.45;
+  cursor:pointer;-webkit-tap-highlight-color:transparent}
+.ho-opt:active{background:var(--surface-2)}
+.ho-opt .n{flex:0 0 26px;height:26px;border-radius:8px;background:var(--surface-2);
+  color:var(--ink-3);font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ho-opt .tx{flex:1 1 auto;min-width:0}
+.ho-opt .rc{flex:0 0 auto;font-size:15px}
+.ho-opt.pick{border-color:var(--ok);background:var(--ok-bg)}
+.ho-opt.pick .n{background:var(--ok);color:#fff}
+.ho-opt.pick .ck{color:var(--ok);font-weight:700}
+/* 보기만 고르는 카드에는 화면 미리보기가 필요 없다(스크롤만 길어진다) */
+.ho.has-opts .ho-live{display:none}
+.ho.has-opts .ho-bar{display:none}
 .ho input{
   width:100%;margin-top:10px;padding:12px 13px;border:1px solid var(--line);
   border-radius:var(--r-sm);background:var(--surface-2);outline:none;font-size:16px;
@@ -2076,7 +2096,7 @@ function loadHistory(){
     if(!h.needCred && !h.handoff && !h.pausedJob && hstat.textContent==='입력 필요')
       setStat(curJob?'작업 중':'',''+(curJob?'작업 중':'준비됨'));
     updateBadge(h.unread, h.unreadTitles);
-    if(h.active) attachJob(h.active, h.progress||[]);
+    if(h.active) attachJob(h.active, h.progress||[], h.runTitle||'');
     if(!h.keyOk && !document.getElementById('key-card')) showKeyCard();
   });
 }
@@ -2137,7 +2157,7 @@ function stepText(e){
   return lab;
 }
 
-function attachJob(job, existing){
+function attachJob(job, existing, jobTitleIn){
   // 앞 작업의 감시·스트림이 살아 있으면 진행 카드가 두 개로 겹쳐 돈다
   if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
   if(stream){try{stream.close();}catch(e){}stream=null;}
@@ -2159,7 +2179,18 @@ function attachJob(job, existing){
   const det=el('details'); det.open=true;
   const sum=el('summary');
   sum.appendChild(el('span','spin'));
-  sum.appendChild(el('span',null,'생각하는 중…'));
+  // 제목과 시작 시각을 함께 보여 준다(무슨 일이 언제부터 도는지 한눈에)
+  const sumTxt=el('span',null,'생각하는 중…');
+  sum.appendChild(sumTxt);
+  const _now=new Date();
+  const _hh=_now.getHours(), _mm=String(_now.getMinutes()).padStart(2,'0');
+  const sumTime=el('span','stime',(_hh<12?'오전 ':'오후 ')+(_hh%12===0?12:(_hh%12))+':'+_mm);
+  sum.appendChild(sumTime);
+  const jobTitle=(jobTitleIn||(job&&(job.title||job.name))||'');
+  if(jobTitle){
+    const tt=el('div','jobtitle',esc(String(jobTitle)));
+    det.appendChild(tt);
+  }
   const list=el('div'); det.appendChild(sum); det.appendChild(list); box.appendChild(det);
   const stopBtn=el('button','btn ghost stop','멈추기');
   stopBtn.style.marginTop='10px';
@@ -2224,7 +2255,8 @@ function attachJob(job, existing){
       setTimeout(refreshShot,800);
     } else if(e.kind==='handoff'){
       setStat('wait','사람 필요');
-      showHandoff({reason:e.reason,url:e.url});
+      showHandoff({reason:e.reason,url:e.url,kind:e.kind0||e.hkind,
+                   options:e.options||[],recommend:e.recommend||0});
     } else if(e.kind==='done'){
       clearCards();
       finishJob(box,det,sum,list,e.answer,img,tick,e.next,e.model);
@@ -2259,7 +2291,7 @@ function finishJob(box,det,sum,list,answer,img,tick,nxt,model){
   // 대기 중이던 다음 작업이 있으면 이어서 붙는다
   setTimeout(()=>{
     fetch('/api/history').then(r=>r.json()).then(h=>{
-      if(h.active && h.active!==curJob){ attachJob(h.active, h.progress||[]); }
+      if(h.active && h.active!==curJob){ attachJob(h.active, h.progress||[], h.runTitle||''); }
     }).catch(()=>{});
   },900);
 }
@@ -2420,6 +2452,24 @@ function showHandoff(h){
       '<button class="btn ghost" id="ho-enter">Enter</button>'+
       '<button class="btn ghost" id="ho-back">뒤로</button>'+
     '</div>';
+  // 보기가 있으면 번호 버튼 카드로 그린다. 누르면 그 글이 답으로 간다.
+  const opts=(h.options||[]).filter(x=>String(x||'').trim());
+  const rec=Number(h.recommend||0);
+  if(opts.length){
+    box.classList.add('has-opts');
+    const pickBox=el('div','ho-opts');
+    opts.forEach((t,i)=>{
+      const b=el('button','ho-opt');
+      b.innerHTML='<span class="n">'+(i+1)+'</span><span class="tx">'+esc(t)+'</span>'+
+        (rec===i+1?'<span class="rc">👍</span>':'<span class="ck"></span>');
+      b.onclick=()=>chooseOption(t,b,pickBox);
+      pickBox.appendChild(b);
+    });
+    // 보기 카드는 화면 인계 없이 고르는 것만 한다(보기 위에 버튼을 둔다)
+    box.insertBefore(pickBox, box.querySelector('.ho-live'));
+    w.appendChild(box);          // 이 줄이 없으면 카드가 화면에 안 붙는다
+    log.appendChild(w); scrollDown(); return;
+  }
   const btn=el('button','btn primary','다 했어요, 이어서 진행');
   btn.onclick=()=>{btn.disabled=true;btn.textContent='이어서 진행 중…';
     stopLive();
@@ -2431,6 +2481,23 @@ function showHandoff(h){
     });};
   box.appendChild(btn); w.appendChild(box); log.appendChild(w); scrollDown();
   startLive(box);
+}
+
+/* 보기 카드에서 하나를 고른다. 고른 글은 서버로 보내 이어서 진행한다. */
+function chooseOption(text,btn,boxEl){
+  if(boxEl&&boxEl.dataset.locked==='1') return;
+  if(boxEl) boxEl.dataset.locked='1';
+  document.querySelectorAll('.ho-opt').forEach(n=>n.classList.remove('pick'));
+  if(btn){ btn.classList.add('pick'); const ck=btn.querySelector('.ck'); if(ck) ck.textContent='✓'; }
+  bubble('user',text);
+  fetch('/choose',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({text})}).then(r=>r.json()).then(j=>{
+      if(j.ok===false){ toast(j.reason||'고르지 못했어요'); if(boxEl) boxEl.dataset.locked='0'; return; }
+      stopLive(); clearCards();
+      bubble('sys','이어서 진행합니다.');
+      const rid=(j.resumed&&j.resumed.length)?j.resumed[0]:null;
+      setTimeout(()=>{ if(rid) attachJob(rid); else loadHistory(); },600);
+    }).catch(()=>{ toast('고르지 못했어요'); if(boxEl) boxEl.dataset.locked='0'; });
 }
 
 /* ---------- 사람 차례: 화면을 직접 눌러 조작 ---------- */
@@ -4250,7 +4317,7 @@ function pollState(){
     // 우상단 모델 배지: 도는 작업이 있으면 그 작업의 모델, 없으면 설정값
     setRunModel(h.active ? (h.runModel||'') : '');
     if(h.active && !curJob && !h.auto && chatview.style.display!=='none'){
-      attachJob(h.active, h.progress||[]);
+      attachJob(h.active, h.progress||[], h.runTitle||'');
     }
     if(!h.active && curJob){
       // 작업이 끝났는데 화면이 못 받았으면 다시 그린다
