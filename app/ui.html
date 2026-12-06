@@ -579,7 +579,8 @@ html[data-skin="pickle"] .cbox{
    아이폰 듀오 접은 화면은 우측 레일을 그대로 쓴다. */
 @media (max-width:500px), (max-width:600px) and (max-height:700px){
 }
-@media (max-width:500px), (max-width:600px) and (max-height:700px){
+@media (max-width:500px), (max-width:600px) and (max-height:700px),
+       (max-width:760px) and (max-height:780px){
   html[data-skin="pickle"] #tabbar{
     position:fixed;left:10px;right:10px;width:auto;
     border:1px solid var(--line-soft);
@@ -1084,7 +1085,8 @@ details.kcard .card-m{margin-top:0}
    화면 절반을 차지해 읽기 공간을 해쳤다(2026-12-07 점검).
    단, 아이폰 듀오 접은 화면(540×720급)처럼 '넓고 낮은' 기기는
    하단 탭바가 우측 영역을 못 쓰게 하므로 우측 레일을 유지한다. */
-@media (max-width:500px), (max-width:600px) and (max-height:700px){
+@media (max-width:500px), (max-width:600px) and (max-height:700px),
+       (max-width:760px) and (max-height:780px){
   #tabbar{
     position:static; right:auto; bottom:auto;
     width:100%; height:auto; max-height:none;
@@ -1141,7 +1143,7 @@ details.kcard .card-m{margin-top:0}
   .page{padding-bottom:24px}
   /* body 가 이미 레일만큼 비켜 있으므로 여기서 또 비키면 이중 여백이 된다.
      입력창이 왼쪽으로 밀리고 말풍선까지 좁아 보이던 원인. */
-  #composer{padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+  #composer{padding:10px 16px calc(4px + env(safe-area-inset-bottom,0px))}
   #log{padding:18px 16px 8px}
   #jumpbottom{right:calc(var(--rail) + 14px);bottom:calc(96px + (100dvh - var(--vh,100dvh)))}
   #toast{bottom:calc(88px + (100dvh - var(--vh,100dvh)))}
@@ -1720,18 +1722,46 @@ const log=document.getElementById('log'), goalEl=document.getElementById('goal')
   // ★세로 높이 보정. iOS 홈화면 앱은 100dvh 가 주소창 없는 '최대' 높이라
   // 실제 보이는 영역보다 커서, 입력창이 화면 아래로 밀리거나(펼침) 위로 뜬다.
   // visualViewport/innerHeight 로 실제 높이를 잰다.
+  // ★세로 높이는 '레이아웃 뷰포트'(clientHeight)를 기준으로 잡는다.
+  // 예전엔 min(innerHeight, visualViewport.height) 를 썼는데, iOS 홈화면 앱은
+  // 로드 직후 visualViewport 를 잠깐 작게(예: 400) 보고한다. 그 값이 한 번 박히면
+  // 화면 아래가 통째로 비어 입력창이 화면 가운데에 뜨고 왼쪽 레일도 중간에서 끊긴다
+  // (2026-12-07 실기기 신고). visualViewport 는 '키보드가 열려 입력 중일 때'만 따른다.
   const fitH=()=>{
-    let vh=window.innerHeight||0;
+    const de=document.documentElement;
+    // ★가능한 값 중 '가장 큰' 실제 높이를 쓴다. 한 번이라도 작게 잡히면
+    // 화면 아래가 비므로, 작은 값은 절대 채택하지 않는다(max).
+    let vh=Math.max(de.clientHeight||0, window.innerHeight||0);
     const vv=window.visualViewport;
-    if(vv && vv.height){ vh=Math.min(vh||vv.height, vv.height); }
+    const ae=document.activeElement;
+    const typing=!!ae && (ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.isContentEditable);
+    if(typing && vv && vv.height && vh && vv.height < vh-120) vh=vv.height;
     if(vh>200) root.style.setProperty('--vh', Math.round(vh)+'px');
   };
-  fitH();
+  // 로드 직후엔 브라우저가 뷰포트를 몇 번 더 정리한다. 몇 차례 다시 잰다.
+  fitH(); requestAnimationFrame(fitH);
+  setTimeout(fitH,120); setTimeout(fitH,400); setTimeout(fitH,1200);
   addEventListener('resize', fitH);
-  addEventListener('orientationchange', ()=>setTimeout(fitH,120));
+  addEventListener('orientationchange', ()=>{ fitH(); setTimeout(fitH,120); setTimeout(fitH,420); });
+  addEventListener('pageshow', ()=>setTimeout(fitH,60));
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) setTimeout(fitH,80); });
   if(window.visualViewport){
     window.visualViewport.addEventListener('resize', fitH);
     window.visualViewport.addEventListener('scroll', fitH);
+  }
+  // ?diag=1 이면 화면 값이 그대로 보이게 한다(실기기 확인용)
+  if(/[?&#]diag/.test(location.href)){
+    const d=document.createElement('div');
+    d.style.cssText='position:fixed;left:6px;top:6px;z-index:9999;background:#000c;color:#0f0;font:11px/1.45 monospace;padding:6px 8px;border-radius:8px;white-space:pre;pointer-events:none';
+    const paint=()=>{const vv=window.visualViewport||{};
+      d.textContent='iw='+innerWidth+' ih='+innerHeight
+        +'\ndoc='+document.documentElement.clientWidth+'x'+document.documentElement.clientHeight
+        +'\nvv='+Math.round(vv.width||0)+'x'+Math.round(vv.height||0)+' top='+Math.round(vv.offsetTop||0)
+        +'\n--vh='+getComputedStyle(document.documentElement).getPropertyValue('--vh').trim()
+        +'\ndpr='+devicePixelRatio+' sa='+(getComputedStyle(document.documentElement).getPropertyValue('--sat-top').trim()||'-');
+    };
+    paint(); document.body.appendChild(d);
+    addEventListener('resize',()=>setTimeout(paint,80));
   }
 })();
 
