@@ -491,7 +491,7 @@ html,body{margin:0;height:100%}
 body{
   font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',system-ui,sans-serif;
   background:var(--bg); color:var(--ink);
-  display:flex; flex-direction:column; height:100dvh; overflow:hidden;
+  display:flex; flex-direction:column; height:100dvh; height:var(--vh,100dvh); overflow:hidden;
   font-size:16px; line-height:1.5;
   -webkit-font-smoothing:antialiased;
   font-feature-settings:"kern" 1;
@@ -554,7 +554,7 @@ header{
 .bub{
   /* 피클 UI 를 참고해 폭을 넓히고 글자를 키웠다.
      좁은 말풍선은 긴 글에서 줄바꿈이 잦아 읽기 피로가 크다. */
-  max-width:min(92%,640px);padding:13px 17px;border-radius:18px;
+  max-width:min(92%,760px);padding:13px 17px;border-radius:18px;
   font-size:16.5px;line-height:1.72;letter-spacing:-.012em;
   white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;
   box-shadow:var(--shadow-sm);
@@ -749,7 +749,7 @@ header{
 .steps summary .stime{margin-left:auto;font-size:11px;color:var(--ink-3);font-weight:400}
 .steps .jobtitle{font-size:12.5px;font-weight:700;color:var(--ink-2);
   padding:0 0 4px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row.hassteps .msgcol{display:flex;flex-direction:column;max-width:min(92%,640px);min-width:0}
+.row.hassteps .msgcol{display:flex;flex-direction:column;max-width:min(92%,760px);min-width:0}
 .st.done:before{background:var(--ok)}
 .shot{
   width:100%;border-radius:var(--r-md);border:1px solid var(--line-soft);
@@ -1251,9 +1251,9 @@ html[data-theme="dark"] #offline{background:var(--warn-bg);color:var(--warn);bor
   #searchbar{grid-column:2;grid-row:2;position:absolute;top:0;left:var(--rail);right:0;z-index:15}
 
   /* 대화창을 넓게: 화면 폭에 맞춰 늘어나되 너무 넓지 않게 */
-  #log{max-width:920px;width:100%;margin:0 auto;padding:26px 32px 12px}
-  #composer{max-width:920px;width:100%;margin:0 auto;padding:10px 32px 22px}
-  .page{max-width:920px;width:100%;margin:0 auto;padding:26px 32px 40px}
+  #log{max-width:min(1180px,100%);width:100%;margin:0 auto;padding:26px 40px 12px}
+  #composer{max-width:min(1180px,100%);width:100%;margin:0 auto;padding:10px 40px 22px}
+  .page{max-width:min(1180px,100%);width:100%;margin:0 auto;padding:26px 40px 40px}
   .msgcol{max-width:74%}
   #goal{font-size:16.5px}
   #toast{bottom:32px;max-width:460px}
@@ -1541,13 +1541,13 @@ html[data-theme="dark"] #offline{background:var(--warn-bg);color:var(--warn);bor
 
 /* 대화 속 파일 카드 */
 .filecard{display:inline-flex;align-items:center;gap:10px;margin:6px 0;padding:10px 14px 10px 10px;
-  border:1px solid #E6E6E6;border-radius:12px;background:#fff;text-decoration:none;color:inherit;
+  border:1px solid var(--line);border-radius:12px;background:var(--surface);text-decoration:none;color:var(--ink);
   max-width:100%;flex-wrap:wrap;transition:border-color .15s, box-shadow .15s}
-.filecard:hover{border-color:#C9C9C9;box-shadow:0 2px 8px rgba(0,0,0,.06)}
+.filecard:hover{border-color:var(--ink-3);box-shadow:0 2px 8px rgba(0,0,0,.12)}
 .filecard .fc-ico{font-size:24px;line-height:1;flex:0 0 auto}
 .filecard .fc-txt{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
 .filecard .fc-txt b{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
-.filecard .fc-txt i{font-style:normal;font-size:11.5px;color:#8A8A8A}
+.filecard .fc-txt i{font-style:normal;font-size:11.5px;color:var(--ink-3)}
 .filecard img{display:block;flex:1 0 100%;width:100%;max-width:260px;margin-top:8px;border-radius:8px}
 .bub .filecard{display:flex;width:100%}
 .bub .filecard img{max-width:100%}
@@ -1555,7 +1555,7 @@ html[data-theme="dark"] #offline{background:var(--warn-bg);color:var(--warn);bor
 .filecard.hasimg{display:block;width:100%;padding:6px;border-radius:14px;margin:8px 0}
 .filecard.hasimg .fc-ico{display:none}
 .filecard.hasimg .fc-txt{display:block;padding:7px 5px 2px}
-.filecard.hasimg .fc-txt b{max-width:none;font-size:12.5px;font-weight:500;color:#8A8A8A}
+.filecard.hasimg .fc-txt b{max-width:none;font-size:12.5px;font-weight:500;color:var(--ink-3)}
 .filecard.hasimg .fc-txt i{display:none}
 .filecard.hasimg img{width:100%;max-width:100%;margin:0;border-radius:10px}
 /* 보관함 */
