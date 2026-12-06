@@ -2088,9 +2088,10 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
 
             if name == "show_image":
                 # 사용자가 눈으로 봐야 하는 화면(로그인 QR 등)을 채팅에 사진으로 띄운다.
-                src = (args.get("source") or "browser").strip()
+                src = (args.get("source") or "").strip() or "browser"
                 label = (args.get("label") or "화면").strip()
-                fn = "화면-" + time.strftime("%H%M%S") + ".png"
+                # 같은 초에 두 번 불러도 앞 사진을 덮어쓰지 않게 밀리초를 붙인다
+                fn = "화면-" + time.strftime("%H%M%S") + f"-{int(time.time()*1000)%1000:03d}.png"
                 dst = OUT / fn
                 ok = False
                 err = ""

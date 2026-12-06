@@ -292,8 +292,56 @@ def has_key():
 
 
 def pending_handoff():
+    """사람 차례 요청을 읽는다. 값은 화면이 그대로 그리므로 여기서 한 번 다듬는다.
+
+    - 보기는 문자열만, 빈 값 제거, 최대 4개
+    - recommend 는 1~len(options) 안의 정수만 (아니면 0)
+    - 2분 넘게 답이 없는 요청은 버린다(대기 작업이 사라진 뒤 굳은 카드)
+    """
     reqs = sorted(HANDOFF.glob("req-*.json"))
-    return json.loads(reqs[-1].read_text()) if reqs else None
+    if not reqs:
+        return None
+    now = time.time()
+    # 기다리는 작업이 살아 있으면 오래된 카드도 그대로 둔다.
+    # 사용자가 인증번호를 5분 뒤에 넣을 수도 있다(2026-12-06).
+    alive = (waiting_job() or {}).get("kind") == "handoff"
+    fresh = []
+    for f in reqs:
+        try:
+            if not alive and now - f.stat().st_mtime > 120:
+                f.unlink()
+                continue
+        except Exception:
+            continue
+        fresh.append(f)
+    if not fresh:
+        return None
+    try:
+        d = json.loads(fresh[-1].read_text())
+    except Exception:
+        return None
+    opts = []
+    for o in (d.get("options") or []):
+        if not isinstance(o, str):
+            continue
+        t = o.strip()
+        if t:
+            opts.append(t)
+    opts = opts[:4]
+    rec = d.get("recommend")
+    try:
+        rec = int(rec)
+    except Exception:
+        rec = 0
+    if opts:
+        d["options"] = opts
+        d["recommend"] = rec if 1 <= rec <= len(opts) else 0
+    else:
+        d.pop("options", None)
+        d.pop("recommend", None)
+    d["kind"] = d.get("kind") if d.get("kind") in (
+        "login", "identify", "captcha", "payment", "select", "form", "other") else "other"
+    return d
 
 
 def running_info():
@@ -2570,6 +2618,14 @@ function stepText(e){
 }
 
 function attachJob(job, existing, jobTitleIn){
+  // 같은 작업의 카드가 이미 화면에 있으면 새로 만들지 않고 그 카드를 쓴다.
+  // pollState 가 7초마다 부르므로 이 방어가 없으면 카드가 계속 쌓인다(2026-12-06).
+  const _prev=log.querySelector('.progress-row[data-job="'+job+'"]');
+  if(_prev && curJob===job){
+    // 이미 붙어 있는 카드 — 알약만 다시 맞추고 끝낸다
+    if(jobTitleIn) fpStart(job, jobTitleIn);
+    return;
+  }
   // 앞 작업의 감시·스트림이 살아 있으면 진행 카드가 두 개로 겹쳐 돈다
   if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
   if(stream){try{stream.close();}catch(e){}stream=null;}
@@ -2720,6 +2776,7 @@ function cancelJob(btn){
   fetch('/api/cancel',{method:'POST'}).then(r=>r.json()).then(j=>{
     if(!j.ok){toast(j.reason||'진행 중인 작업이 없어요');if(btn){btn.disabled=false;btn.textContent='멈추기';}return;}
     toast('멈추라고 했어요');
+    const s=fpEl('fp-sub'); if(s){ s.dataset.step='1'; s.textContent='멈추는 중…'; }
   }).catch(()=>toast('취소 요청을 보내지 못했어요'));
 }
 
@@ -2839,13 +2896,25 @@ const HO_KINDS={
   form:    {t:'입력이 필요해요', d:'아래 화면의 칸을 직접 채워 주세요. 끝나면 이어서 진행합니다.'},
   other:   {t:'사람이 필요해요', d:'아래 화면을 그대로 눌러 마쳐 주세요. 끝나면 「다 했어요」를 누르면 이어서 합니다.'}
 };
+function handoffSig(h){
+  return JSON.stringify([(h&&h.reason)||'', (h&&h.kind)||'', (h&&h.options)||[]]);
+}
 function showHandoff(h){
-  if(document.getElementById('ho-card')) return;
+  // 옛 카드가 남아 있어도 내용이 다르면 새 카드로 바꾼다.
+  // 예전엔 무조건 return 해서, 앞 카드를 처리하지 않은 채 새 요청이 오면
+  // 사용자는 옛 보기만 계속 보게 됐다(2026-12-06 엣지 점검).
+  const old=document.getElementById('ho-card');
+  if(old){
+    const same=old.dataset.sig===handoffSig(h);
+    if(same) return;
+    old.parentElement && old.parentElement.remove();
+  }
   const kind=(h&&h.kind&&HO_KINDS[h.kind])?h.kind:'other';
   const K=HO_KINDS[kind];
   setStat('wait','사람 필요');
   parkProgress('사람 차례를 기다리는 중');
   const w=el('div','row ai'); const box=el('div','ho'); box.id='ho-card';
+  box.dataset.sig=handoffSig(h);
   // 종류별 버튼
   let bar='';
   if(kind==='identify'){
@@ -4703,6 +4772,11 @@ function fpTick(){
 }
 function fpStart(job, title){
   const box=fpEl('fp'); if(!box) return;
+  // 같은 작업으로 다시 불리면 지나간 시간·단계를 그대로 둔다
+  if(fpJob===job && !box.hidden && !box.classList.contains('done')){
+    if(title) fpEl('fp-title').textContent=String(title).trim();
+    fpPlace(); return;
+  }
   fpJob=job; fpT0=Date.now(); fpTitleText=(title||'').trim();
   box.hidden=false; box.classList.remove('done','open');
   fpEl('fp-title').textContent=fpTitleText||'일하는 중';
@@ -4754,10 +4828,16 @@ if(fpEl('fp-goto')){
 }
 if(fpEl('fp-stop')){
   fpEl('fp-stop').onclick=()=>{
-    const b=fpEl('fp-stop'); b.disabled=true; b.textContent='멈추는 중…';
-    const btn=document.createElement('button'); btn.className='btn ghost stop';
-    cancelJob(btn);
-    setTimeout(()=>{ b.disabled=false; b.textContent='멈추기'; },3000);
+    const b=fpEl('fp-stop');
+    if(b.disabled) return;                 // 두 번 눌러도 한 번만 보낸다
+    b.disabled=true; b.textContent='멈추는 중…';
+    const back=()=>{ b.disabled=false; b.textContent='멈추기'; };
+    fetch('/api/cancel',{method:'POST'}).then(r=>r.json()).then(j=>{
+      if(!j.ok){ toast(j.reason||'진행 중인 작업이 없어요'); back(); return; }
+      toast('멈추라고 했어요');
+      const s=fpEl('fp-sub'); if(s){ s.dataset.step='1'; s.textContent='멈추는 중…'; }
+      setTimeout(back,3000);
+    }).catch(()=>{ toast('취소 요청을 보내지 못했어요'); back(); });
   };
 }
 window.addEventListener('resize',fpPlace);
@@ -4830,6 +4910,15 @@ function pollState(){
     setRunModel(h.active ? (h.runModel||'') : '');
     if(h.active && !curJob && !h.auto && chatview.style.display!=='none'){
       attachJob(h.active, h.progress||[], h.runTitle||'');
+    }
+    // 알약은 화면 상태와 무관하게 '지금 서버에서 도는 작업'을 따라간다.
+    // 다른 탭에 있어도, 방금 작업이 바뀌었어도 여기서 맞춘다.
+    if(h.active && !h.auto){
+      if(fpJob!==h.active) fpStart(h.active, h.runTitle||'');
+      else if(h.runTitle){ const tt=fpEl('fp-title'); if(tt) tt.textContent=h.runTitle; }
+    } else if(!h.active && fpJob){
+      // 서버에 도는 작업이 없는데 알약이 떠 있으면 닫는다
+      fpDone(true);
     }
     if(!h.active && curJob){
       // 작업이 끝났는데 화면이 못 받았으면 다시 그린다
@@ -6019,6 +6108,12 @@ def choose(text: str = Form(default="")):
     t = (text or "").strip()
     if not t:
         return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+    # 기다리는 작업이 없으면 받지 않는다. choice.txt 만 남으면 다음 작업이
+    # 엉뚱한 글을 '사용자가 고른 것'으로 읽는다(2026-12-06 엣지 점검).
+    wait = waiting_job()
+    if not wait or (wait.get("kind") or "") != "handoff":
+        return JSONResponse({"ok": False, "error": "no_waiting",
+                             "reason": "지금 고를 카드가 없어요"}, status_code=409)
     HANDOFF.mkdir(parents=True, exist_ok=True)
     (HANDOFF / "choice.txt").write_text(t, encoding="utf-8")
     (HANDOFF / "done").write_text("1")
