@@ -125,6 +125,11 @@ PROMPT = """너는 사용자의 맥에서 일하는 비서다. 사용자가 '이
 - **지금 실제로 할 수 있는 일**만. 저장된 로그인이 없어 못 하는 사이트는 "로그인만 넣으면
   매일 확인해 드릴 수 있어요"처럼 조건을 밝혀 쓴다. 할 수 없는 걸 할 수 있다고 쓰지 마라.
 - 이미 걸어 둔 예약·감시는 빼라. 같은 일을 또 제안하지 마라.
+- **아래 [지금 떠 있는 제안]과 같은 일은 다시 만들지 마라.** 다른 각도·다른 갈래로 만들어라.
+  정말 새로 만들 게 없으면 개수를 줄여도 된다.
+
+[지금 떠 있는 제안 — 겹치지 않게]
+{existing}
 - 오늘·이번 주에 실제로 쓸모 있는 것 우선. 두루뭉술한 기능 소개 금지.
 - 서로 다른 갈래로 섞어라: 혜택(카드·포인트·환급), 생활 정리(구독·청구서·일정),
   찾기·조사(가격 비교·정보 찾기), 예약·여행, 문서·업무(정리·요약).
@@ -203,8 +208,13 @@ def generate(force=False) -> dict:
     if not key:
         return d
     n = MAX_IDEAS
+    # 지금 떠 있는 제안은 다시 만들지 않게 프롬프트에 넣는다.
+    # (안 넣으면 새로 만들어도 제목이 거의 같아 '안 만들어진 것'처럼 보인다)
+    shown = [x.get("title") for x in (d.get("ideas") or []) if x.get("title")]
+    existing = "\n".join("- " + t for t in shown[:20]) or "(없음)"
     prompt = PROMPT.format(n=n, when=time.strftime("%Y-%m-%d %H:%M"),
-                           ctx=context_text()[:6000], cats=", ".join(CATEGORIES))
+                           ctx=context_text()[:6000], cats=", ".join(CATEGORIES),
+                           existing=existing)
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.7, "maxOutputTokens": 3000},

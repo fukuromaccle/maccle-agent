@@ -429,6 +429,9 @@ textarea::placeholder{color:var(--ink-3)}
 }
 .idea-del svg{width:17px;height:17px}
 .idea-del:active{transform:scale(.96)}
+.idea-refresh.busy svg{animation:spin 1s linear infinite}
+.idea-refresh[disabled]{opacity:.7;cursor:default}
+@keyframes spin{to{transform:rotate(360deg)}}
 .idea-refresh{
   display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--ink-3);
   font-size:13px;font-weight:600;padding:6px 0 14px;
@@ -3659,67 +3662,114 @@ function loadLib(){
 /* ---------- 오늘 맡겨 볼 일 ---------- */
 let ideaCat='전체';
 let ideaPoll=null, IDEA_GEN=false;
+let ideaFp='', ideaPollN=0;
+function ideaSig(list){
+  return (list||[]).map(x=>x.id||x.title).join('|');
+}
 function syncIdeaBtn(){
   const rf=document.querySelector('.idea-refresh');
   if(!rf) return;
   rf.classList.toggle('busy',IDEA_GEN);
+  rf.disabled=IDEA_GEN;
   const sp=rf.querySelector('span');
   if(sp) sp.textContent=IDEA_GEN?'새 제안 만드는 중…':'새 제안 만들기';
 }
 function loadIdeas(refresh){
-  if(!refresh && !pageview.querySelector('.idea')){
+  const first = !pageview.querySelector('.idea');
+  if(first && !refresh){
     pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
       '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
       '<div class="empty">불러오는 중…</div>';
   }
-  fetch('/api/ideas'+(refresh?'?refresh=1':''))
+  if(refresh){
+    IDEA_GEN=true; ideaPollN=0; syncIdeaBtn();
+    const b=document.querySelector('.idea-refresh');
+    if(b){ b.classList.add('busy'); const sp=b.querySelector('span');
+      if(sp) sp.textContent='새 제안 만드는 중…'; }
+  }
+  fetch('/api/ideas'+(refresh?'?refresh=1':''),{cache:'no-store'})
     .then(r=>r.json()).then(d=>{
-      // 새 목록을 뒤에서 만드는 중이면 지금 목록을 그대로 보여 주고 다시 묻는다.
-      IDEA_GEN=!!d.generating;
-      if(d.generating){
-        if(!ideaPoll) ideaPoll=setTimeout(()=>{ ideaPoll=null; loadIdeas(false); },5000);
-      }else if(ideaPoll){ clearTimeout(ideaPoll); ideaPoll=null; }
+      const gen=!!d.generating;
+      IDEA_GEN=gen;
       const all=d.ideas||[];
-      if(!all.length && d.generating){
-        pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
-          '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
-          '<div class="empty">지금 제안을 만들고 있어요. 1~2분쯤 걸릴 수 있어요.'+
-          '<div class="chips"><button class="chip" onclick="loadIdeas(false)">다시 확인</button></div></div>';
-        return;
-      }
+      // 새 목록이 왔는지 지문으로 본다.
+      const sig=ideaSig(all);
+      const changed = sig && sig!==ideaFp;
+
+      if(gen){
+        ideaPollN++;
+        // 3초마다 다시 묻는다. 45회(약 2분 15초)까지.
+        if(!ideaPoll) ideaPoll=setTimeout(()=>{ ideaPoll=null; loadIdeas(false); },3000);
+        if(!all.length){
+          pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+            '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
+            '<div class="empty">지금 제안을 만들고 있어요. 보통 30초~1분 걸려요.'+
+            '<div class="chips"><button class="chip" onclick="loadIdeas(false)">다시 확인</button></div></div>';
+          return;
+        }
+      } else if(ideaPoll){ clearTimeout(ideaPoll); ideaPoll=null; }
+
       if(!all.length){
         pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
           '<div class="empty">아직 준비된 제안이 없어요.'+
           '<div class="chips"><button class="chip" onclick="loadIdeas(true)">새로 만들기</button></div></div>';
         return;
       }
-      const cats=['전체'].concat(d.categories||[]);
-      let host='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
-        '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
-        '<div class="ideacats">';
-      const CAT_EMOJI={'전체':'🗂️','생활':'🏠','업무':'💼','건강':'💚','재무':'💰',
-        '쇼핑':'🛒','여가':'🎈','육아':'🍼','학습':'📚','여행':'✈️'};
-      cats.forEach(c=>{
-        const n=(c==='전체'?all.length:all.filter(x=>x.category===c).length);
-        const em=CAT_EMOJI[c]||'✨';
-        host+='<button data-c="'+esc(c)+'" class="'+(c===ideaCat?'on':'')+'">'+em+' '+esc(c)+
-              (n?' <span style="opacity:.55">'+n+'</span>':'')+'</button>';
-      });
-      host+='</div><div id="idealist"></div>'+
-        '<button class="idea-refresh" onclick="loadIdeas(true)">'+
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>'+
-        '<span>새 제안 만들기</span></button>';
-      pageview.innerHTML=host;
+
+      // 화면 틀이 이미 있으면 목록만 갈아 끼운다(스크롤·버튼 위치 보존).
+      const hasFrame = !!pageview.querySelector('.idea-refresh');
+      if(!hasFrame){
+        const cats=['전체'].concat(d.categories||[]);
+        let host='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+          '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
+          '<div class="ideacats">';
+        const CAT_EMOJI={'전체':'🗂️','생활':'🏠','업무':'💼','건강':'💚','재무':'💰',
+          '쇼핑':'🛒','여가':'🎈','육아':'🍼','학습':'📚','여행':'✈️'};
+        cats.forEach(c=>{
+          const n=(c==='전체'?all.length:all.filter(x=>x.category===c).length);
+          const em=CAT_EMOJI[c]||'✨';
+          host+='<button data-c="'+esc(c)+'" class="'+(c===ideaCat?'on':'')+'">'+em+' '+esc(c)+
+                (n?' <span style="opacity:.55">'+n+'</span>':'')+'</button>';
+        });
+        host+='</div><div id="idealist"></div>'+
+          '<button class="idea-refresh" onclick="loadIdeas(true)">'+
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>'+
+          '<span>새 제안 만들기</span></button>';
+        pageview.innerHTML=host;
+        pageview.querySelectorAll('.ideacats button').forEach(b=>{
+          b.onclick=()=>{ideaCat=b.dataset.c;
+            pageview.querySelectorAll('.ideacats button').forEach(x=>x.classList.toggle('on',x===b));
+            renderIdeas(all);};
+        });
+      }else{
+        // 갈래 탭 숫자만 새로 고친다
+        pageview.querySelectorAll('.ideacats button').forEach(b=>{
+          const c=b.dataset.c;
+          const n=(c==='전체'?all.length:all.filter(x=>x.category===c).length);
+          const sp=b.querySelector('span'); if(sp) sp.textContent=n||'';
+          b.onclick=()=>{ideaCat=c;
+            pageview.querySelectorAll('.ideacats button').forEach(x=>x.classList.toggle('on',x===b));
+            renderIdeas(all);};
+        });
+      }
+      if(changed && ideaFp){
+        // 이미 보던 목록이 있는데 새 목록이 왔을 때만 알린다
+        const n=all.length;
+        toast('새 제안 '+n+'개를 준비했어요');
+      }
+      if(changed) ideaFp=sig;
+      else if(!ideaFp) ideaFp=sig;
       syncIdeaBtn();
-      pageview.querySelectorAll('.ideacats button').forEach(b=>{
-        b.onclick=()=>{ideaCat=b.dataset.c;
-          pageview.querySelectorAll('.ideacats button').forEach(x=>x.classList.toggle('on',x===b));
-          renderIdeas(all);};
-      });
       renderIdeas(all);
+      if(refresh && !gen && !changed){
+        toast('지금 상황에선 새로 만들 게 없었어요. 잠시 뒤 다시 눌러 보세요');
+      }
     }).catch(()=>{
-      pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
-        '<div class="empty">맥클에 닿지 못했어요.</div>';
+      IDEA_GEN=false; syncIdeaBtn();
+      if(!pageview.querySelector('.idea-refresh')){
+        pageview.innerHTML='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
+          '<div class="empty">맥클에 닿지 못했어요.</div>';
+      }else{ toast('불러오지 못했어요'); }
     });
 }
 function renderIdeas(all){
