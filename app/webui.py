@@ -1642,21 +1642,25 @@ html[data-tabpos="right"] .ideacats{margin-right:0;padding-right:16px}
 /* 넓은 화면에서도 탭을 오른쪽에 두면 왼쪽 그리드 칸을 쓰지 않는다.
    안 그러면 왼쪽에 232px 빈칸이 남아 본문이 오른쪽으로 밀린다. */
 @media (min-width:900px){
+  /* 본문을 flex 세로로 둔다. 예전엔 display:block 이라 .page 가 내용 높이만큼
+     자라(4575px) body(overflow:hidden) 밖으로 밀렸고, 스크롤할 상자가 사라져
+     설정·보관함·기억 탭이 통째로 안 움직였다(2026-12-08 신고).
+     header 는 제 높이만, .page 는 남은 높이를 차지하고 그 안에서 스크롤한다. */
   html[data-tabpos="right"] body{
-    display:block !important; grid-template-columns:none !important;
+    display:flex !important; flex-direction:column;
+    grid-template-columns:none !important;
     padding:0 64px 0 0 !important; height:var(--vh,100dvh); overflow:hidden;
   }
   html[data-tabpos="right"] header{
-    display:flex; padding:10px 26px;
+    display:flex; padding:10px 26px; flex:0 0 auto;
   }
   html[data-tabpos="right"] header .brand{display:flex}
   html[data-tabpos="right"] header:before{display:none}
   html[data-tabpos="right"] #chatview,
   html[data-tabpos="right"] .page{
-    display:flex; flex-direction:column; height:calc(var(--vh,100dvh) - 64px);
-    overflow:hidden; min-height:0;
+    flex:1 1 auto; min-height:0; height:auto;
   }
-  html[data-tabpos="right"] .page{overflow-y:auto;display:block;height:auto;min-height:0}
+  html[data-tabpos="right"] .page{overflow-y:auto}
   html[data-tabpos="right"] #log{max-width:min(1180px,100%);margin:0 auto;width:100%;padding:26px 40px 12px}
   html[data-tabpos="right"] #composer{max-width:min(1180px,100%);margin:0 auto;width:100%;padding:10px 40px 22px}
   html[data-tabpos="right"] .msgcol{max-width:86%}
