@@ -570,7 +570,7 @@ html[data-skin="pickle"] .cbox{
   html[data-skin="pickle"] #log{max-width:min(1180px,100%);padding:20px 40px 10px}
   html[data-skin="pickle"] #composer{max-width:min(1180px,100%);padding:8px 40px 22px}
   html[data-skin="pickle"] .page{max-width:min(1180px,100%)}
-  html[data-skin="pickle"] .msgcol{max-width:82%}
+  html[data-skin="pickle"] .msgcol{max-width:86%}
   html[data-skin="pickle"] #searchbar{left:var(--rail)}
   html[data-skin="pickle"] #appview{left:var(--rail)}
 }
@@ -789,7 +789,7 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
 .daysep:before,.daysep:after{content:'';flex:1;height:1px;background:var(--line-soft)}
 
 /* 말풍선 아래 동작 */
-.msgcol{display:flex;flex-direction:column;align-items:flex-start;max-width:82%;min-width:0}
+.msgcol{display:flex;flex-direction:column;align-items:flex-start;max-width:88%;min-width:0}
 .row.me .msgcol{align-items:flex-end}
 .msgcol .bub{max-width:100%}
 .mtime{font-size:11px;color:var(--ink-3);margin-right:2px;letter-spacing:-.01em}
@@ -985,7 +985,7 @@ details.kcard .card-m{margin-top:0}
   #log{max-width:min(1180px,100%);width:100%;margin:0 auto;padding:26px 40px 12px}
   #composer{max-width:min(1180px,100%);width:100%;margin:0 auto;padding:10px 40px 22px}
   .page{max-width:min(1180px,100%);width:100%;margin:0 auto;padding:26px 40px 40px}
-  .msgcol{max-width:82%}
+  .msgcol{max-width:86%}
   .bub{max-width:min(100%,820px)}
   #goal{font-size:16.5px}
   #toast{bottom:32px;max-width:460px}
@@ -1113,6 +1113,13 @@ details.kcard .card-m{margin-top:0}
   #toast{bottom:calc(88px + env(safe-area-inset-bottom))}
 }
 
+/* 좁은 화면 공통: 좌우 여백을 줄이고 말풍선을 화면 폭에 가깝게 */
+@media (max-width:760px){
+  #log{padding-left:10px;padding-right:10px}
+  .msgcol{max-width:94%}
+  .row.hassteps .msgcol{max-width:94%}
+  html[data-tabpos="right"] .msgcol{max-width:94%}
+}
 /* 501~600px(넓고 낮은 기기: 아이폰 듀오 접은 화면 등):
    하단 탭바 대신 오른쪽 세로 레일. 본문은 그만큼 비켜 준다. */
 @media (min-width:501px) and (max-width:600px){
@@ -1208,7 +1215,7 @@ html[data-tabpos="right"] .ideacats{margin-right:0;padding-right:16px}
   html[data-tabpos="right"] .page{overflow-y:auto;display:block;height:auto;min-height:0}
   html[data-tabpos="right"] #log{max-width:min(1180px,100%);margin:0 auto;width:100%;padding:26px 40px 12px}
   html[data-tabpos="right"] #composer{max-width:min(1180px,100%);margin:0 auto;width:100%;padding:10px 40px 22px}
-  html[data-tabpos="right"] .msgcol{max-width:82%}
+  html[data-tabpos="right"] .msgcol{max-width:86%}
   html[data-tabpos="right"] #searchbar{left:0;right:64px}
   html[data-tabpos="right"] #appview{left:0;right:64px;padding-right:0}
   html[data-tabpos="right"] #jumpbottom{right:calc(64px + 16px);bottom:calc(16px + (100dvh - var(--vh,100dvh)))}
