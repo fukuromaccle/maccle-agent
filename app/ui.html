@@ -852,6 +852,11 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
   font-size:.92em;background:var(--surface-2);padding:1.5px 5px;border-radius:5px;
 }
 .bub a{color:#1a6ee0;text-decoration:underline;text-underline-offset:2px;font-weight:600}
+/* 다크에서는 #1a6ee0 이 어두운 바탕에 묻힌다 → 밝은 하늘색으로 */
+html[data-theme="dark"] .bub a{color:#7cb4ff}
+@media (prefers-color-scheme:dark){
+  html:not([data-theme="light"]) .bub a{color:#7cb4ff}
+}
 .bub .mdl{margin:6px 0;padding-left:18px}
 .bub ol.mdl{padding-left:20px}
 
