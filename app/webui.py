@@ -451,7 +451,7 @@ PAGE = r"""<!doctype html>
   --rail:56px;
   --bg:#f5f3ef; --surface:#fff; --surface-2:#faf8f5;
   --line:#e6e2db; --line-soft:#efebe5;
-  --ink:#171614; --ink-2:#5b5650; --ink-3:#736d65;
+  --ink:#171614; --ink-2:#5b5650; --ink-3:#665f57;
   --accent:#171614; --accent-ink:#fff;
   --ok:#2c7a58; --ok-bg:#e8f4ee;
   --warn:#a9641b; --warn-bg:#fdf2e2;
@@ -994,7 +994,7 @@ html[data-skin="pickle"] .cbox{
   }
   html[data-skin="pickle"] #tabbar button{
     width:56px;height:52px;padding:0;border-radius:16px;
-    flex-direction:column;justify-content:center;gap:3px;font-size:9.5px;
+    flex-direction:column;justify-content:center;gap:3px;font-size:10.5px;
   }
   html[data-skin="pickle"] #tabbar:before{
     content:"맥클";font-size:11px;font-weight:800;letter-spacing:-.02em;
@@ -1359,6 +1359,7 @@ details.kcard .card-m{margin-top:0}
   transition:background .15s,color .15s,transform .12s;
 }
 #reload-btn{margin-left:auto}
+#hardreload-btn{margin-left:2px}
 #search-btn svg,#reload-btn svg,#hardreload-btn svg{width:18px;height:18px}
 #search-btn:hover,#reload-btn:hover,#hardreload-btn:hover{background:var(--surface-2);color:var(--ink)}
 #reload-btn:active{transform:rotate(-90deg) scale(.92)}
@@ -1512,9 +1513,9 @@ details.kcard .card-m{margin-top:0}
   .brand .mark{width:20px;height:20px}
   .hstat{margin-left:0;order:2;padding:4px 9px;font-size:11.5px}
   .hstat #hstat-t{max-width:48px}
-  #reload-btn{margin-left:0;order:3;width:30px;height:30px}
-  #hardreload-btn{width:30px;height:30px}
-  #search-btn{order:4;width:30px;height:30px}
+  #reload-btn{margin-left:auto;order:3;flex:0 0 auto;width:38px;height:38px}
+  #hardreload-btn{order:3;flex:0 0 auto;width:38px;height:38px}
+  #search-btn{order:4;flex:0 0 auto;width:38px;height:38px}
 }
 /* 화면이 아주 낮은 기기(가로 모드)에서는 위 여백을 더 줄인다 */
 @media (max-height:420px){
@@ -1804,8 +1805,8 @@ html[data-tabpos="bottom"] body{padding-right:0}
   header{justify-content:flex-end;gap:10px}
   header .hstat{margin-left:0}
   header #reload-btn{margin-left:auto}
-  header #reload-btn,header #hardreload-btn{width:36px;height:36px}
-  header #search-btn{width:36px;height:36px}
+  header #reload-btn,header #hardreload-btn{width:38px;height:38px}
+  header #search-btn{width:38px;height:38px}
   header #search-btn svg,header #reload-btn svg,header #hardreload-btn svg{width:20px;height:20px}
   .hstat{padding:6px 13px;font-size:13px}
   #tabbar button svg{stroke-width:1.7}
@@ -1901,7 +1902,7 @@ html[data-theme="dark"] #offline{background:var(--warn-bg);color:var(--warn);bor
 html[data-skin="pickle"]{
   --bg:#f2f3f5; --surface:#ffffff; --surface-2:#eceef1;
   --line:#e3e6ea; --line-soft:#edeff2;
-  --ink:#111827; --ink-2:#4e5968; --ink-3:#6b7480;
+  --ink:#111827; --ink-2:#4e5968; --ink-3:#5a6470;
   --accent:#a3d8f9; --accent-ink:#0f172a;
   --ok:#137a3a; --ok-bg:#eafaf0;
   --warn:#a35a08; --warn-bg:#fef3c7;
@@ -1986,6 +1987,51 @@ html[data-skin="pickle"] .btn.primary{
 html[data-skin="pickle"] .card .btn.ghost{
   border-color:var(--line-soft);background:var(--surface-2);color:var(--ink-2);
 }
+
+/* ===== 2026-12-07 접근성·터치 보정 (덧붙임) ===== */
+/* 누르는 것은 최소 38px, 아이콘만 있는 버튼은 40px 정사각 */
+.btn{min-height:38px}
+.libseg button{padding:9px 16px}
+.li-del{width:30px;height:30px;font-size:13px}
+#menu-btn{width:38px;height:38px}
+#menu-btn svg{width:20px;height:20px}
+.memsec-h{min-height:34px}
+/* 글자 하한: 12px 미만은 읽기 어렵다(태그·메타만 예외로 11.5px) */
+.idea-tag,.svc-state,.li-meta,.mtime,.daysep,.bubmodel{font-size:11.5px}
+.memsec-h button,.acts button{font-size:12px}
+/* 탭바 글자·아이콘을 조금 키워 손가락 표적과 가독성 확보 */
+#tabbar button{padding:9px 0 8px;font-size:10.5px}
+html[data-skin="pickle"] #tabbar button{font-size:10.5px;width:58px;height:56px}
+@media (hover:none){
+  /* 손가락 기기: hover 로만 보이는 요소는 항상 보이게 */
+  .li-del{opacity:.9}
+  .acts{opacity:1!important}
+}
+
+/* ===== 2026-12-07 터치 표적 보정 (2차) ===== */
+.acts button{padding:8px 10px;font-size:12px;min-height:34px}
+.idea-del{width:40px;height:38px}
+.idea.li .idea-del{width:40px;height:38px}
+.sk-x{width:36px;height:36px}
+.memrow .more{padding:6px 0;min-height:32px}
+.memrow .mx button{min-width:34px;min-height:30px}
+.lm-btn{padding:10px 14px}
+.libseg button{min-height:36px}
+#attach{width:38px;height:38px}
+/* 보관함 삭제 단추는 손가락으로도 누를 만하게 */
+.li-del{width:32px;height:32px;font-size:14px}
+
+/* 캐시 지우기 버튼은 일반 새로고침과 아이콘이 겹쳐 보이지 않도록 색을 살짝 달리한다 */
+#hardreload-btn{color:var(--ink-3)}
+#hardreload-btn:hover{background:var(--warn-bg);color:var(--warn)}
+
+/* 아주 좁은 화면: 브랜드 글자를 줄여 헤더 버튼이 눌리지 않게 한다 */
+@media (max-width:380px){
+  header{gap:5px}
+  .brand{font-size:14.5px}
+  .brand .mark{width:18px;height:18px}
+  .hstat{padding:3px 7px}
+}
 </style>
 </head>
 <body>
@@ -2002,7 +2048,7 @@ html[data-skin="pickle"] .card .btn.ghost{
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11a8.5 8.5 0 1 0-2.6 6.4"/><path d="M20.5 4.5v6.5h-6.5"/></svg>
   </button>
   <button id="hardreload-btn" aria-label="캐시 지우고 새로고침" title="캐시 지우고 새로고침">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11a8.5 8.5 0 1 0-2.6 6.4"/><path d="M20.5 4.5v6.5h-6.5"/><path d="M9 13.2l1.6 1.6 3.4-3.6" opacity=".75"/></svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="10.5" cy="6.6" rx="5.6" ry="2.4"/><path d="M4.9 6.6v5.2c0 1.33 2.5 2.4 5.6 2.4 1.05 0 2.04-.12 2.9-.34"/><path d="M4.9 11.8v4.6c0 1.33 2.5 2.4 5.6 2.4"/><path d="M18.2 13.4a4.3 4.3 0 1 0 1.3 3.2"/><path d="M19.6 12.6v3.6h-3.6"/></svg>
   </button>
   <button id="search-btn" aria-label="대화 검색" title="대화 검색">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4.5 4.5"/></svg>
@@ -4762,7 +4808,7 @@ function loadSched(){
         '<div class="btn-row cardacts">'+
           '<button class="btn ghost" onclick="runSched(\''+esc(j.id)+'\')">지금 실행</button>'+
           '<button class="btn ghost" onclick="editSched(\''+esc(j.id)+'\')">고치기</button>'+
-          '<button class="btn ghost" onclick="toggleSched(\''+esc(j.id)+'\')">'+(j.enabled===false?'켜기':'끄기')+'</button>'+
+          '<button class="btn ghost" onclick="toggleSched(\''+esc(j.id)+'\','+(j.enabled===false?'false':'true')+')">'+(j.enabled===false?'켜기':'끄기')+'</button>'+
           '<button class="btn danger" onclick="delSched(\''+esc(j.id)+'\')">지우기</button>'+
         '</div>'+
       '</div>';
@@ -4888,9 +4934,12 @@ function runSched(id){
       else toast(j.reason||'실행하지 못했어요');
     }).catch(()=>toast('실행하지 못했어요'));
 }
-function toggleSched(id){fetch('/api/schedules/toggle',{method:'POST',
-  headers:{'Content-Type':'application/x-www-form-urlencoded'},
-  body:new URLSearchParams({id})}).then(()=>loadSched());}
+function toggleSched(id, wasOn){
+  // 끄면 그 예약이 더는 돌지 않는다 → 실수로 눌렀을 때 알아채기 어렵다. 끌 때만 확인.
+  if(wasOn && !confirm('이 예약을 끌까요?\n끄면 정해진 때에 더는 실행되지 않아요.')) return;
+  fetch('/api/schedules/toggle',{method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({id})}).then(()=>loadSched());}
 function delSched(id){if(!confirm('이 예약을 지울까요?'))return;
   fetch('/api/schedules/delete',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
   body:new URLSearchParams({id})}).then(()=>{toast('지웠어요');loadSched();});}
@@ -5305,7 +5354,11 @@ function newGuest(){
 }
 function revokeGuest(tok){
   fetch('/api/guest/revoke',{method:'POST',body:new URLSearchParams({token:tok})})
-    .then(r=>r.json()).then(()=>{ toast('링크를 끊었어요'); loadGuest(); });
+    .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.json().catch(()=>({ok:true})); })
+    .then(d=>{
+      if(d && d.ok===false) throw new Error(d.reason||'거부됨');
+      toast('링크를 끊었어요'); loadGuest();
+    }).catch(()=>toast('링크를 끊지 못했어요'));
 }
 function toggleFunnel(on){
   toast(on?'퍼널을 켜는 중…':'퍼널을 끄는 중…');
@@ -5482,7 +5535,13 @@ function saveSkill(){
 }
 function clearChat(){
   if(!confirm('대화 기록을 모두 지울까요?\n기억은 지워지지 않습니다.'))return;
-  fetch('/clear',{method:'POST'}).then(()=>{toast('대화 기록을 지웠어요');go('chat');});
+  fetch('/clear',{method:'POST'}).then(r=>{
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json().catch(()=>({ok:true}));
+  }).then(d=>{
+    if(d && d.ok===false) throw new Error(d.reason||'거부됨');
+    toast('대화 기록을 지웠어요'); go('chat');
+  }).catch(()=>toast('지우지 못했어요'));
 }
 function delLogin(service,account){
   if(!confirm(service+' 로그인 정보를 키체인에서 지울까요?'))return;
@@ -5853,7 +5912,9 @@ function loadDrawer(){
         fetch('/api/threads/delete',{method:'POST',
           headers:{'Content-Type':'application/x-www-form-urlencoded'},
           body:new URLSearchParams({slug:t.slug})})
-        .then(r=>r.json()).then(()=>{
+        .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.json().catch(()=>({ok:true})); })
+        .then(d=>{
+          if(d && d.ok===false) throw new Error(d.reason||'거부됨');
           if(curThread===t.slug) setThread('main','기본 채팅');
           loadDrawer(); toast('지웠어요');
         }).catch(()=>toast('지우지 못했어요'));
