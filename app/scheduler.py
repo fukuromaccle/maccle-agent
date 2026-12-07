@@ -128,8 +128,8 @@ def engine_model():
         return "gemini-3.8-flash"
 
 
-def precheck_note(timeout=60):
-    """알림장이 있는지 LLM 없이 먼저 확인한다.
+def precheck_bebememo(timeout=60):
+    """키즈노트 알림장이 있는지 LLM 없이 먼저 확인한다.
 
     반환: ("skip"|"run"|"error", 출력요약)
     "알림장이 없습니다"/"이미 모두 동기화" → skip (LLM 을 깨우지 않는다)
@@ -137,7 +137,7 @@ def precheck_note(timeout=60):
     """
     import subprocess
     import sys as _sys
-    script = str(AGENT / "scripts" / "note_sync.py")
+    script = str(AGENT / "scripts" / "sync_bebememo.py")
     cmd = [_sys.executable, script, "--dry-run", "--non-interactive"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -180,8 +180,8 @@ def main():
             try:
                 if due(job, now):
                     pc = job.get("precheck")
-                    if pc == "note_sync":
-                        verdict, detail = precheck_note()
+                    if pc == "bebememo":
+                        verdict, detail = precheck_bebememo()
                         if verdict == "skip":
                             job["last_run"] = now.isoformat(timespec="seconds")
                             f.write_text(json.dumps(job, ensure_ascii=False, indent=2))

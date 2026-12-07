@@ -67,12 +67,22 @@ def _engine():
 
 
 def model_main():
-    """지금 설정된 메인 모델. local 모드면 로컬 모델, api 모드면 apiModel."""
+    """지금 설정된 메인 모델. local 모드면 로컬 모델, api 모드면 apiModel.
+
+    auto 모드는 여기서 결정하지 않는다(목표 문장을 봐야 한다). auto 일 때는
+    실행기(runqueue)가 router.decide() 로 골라 model 을 정해 넘긴다.
+    그래서 model_main() 은 auto 를 'api' 로 본다(안전한 기본값).
+    """
     e = _engine()
     mode = (e.get("mode") or "api").lower()
     if mode == "local":
         return e.get("model") or os.environ.get("MACCLE_LOCAL_MODEL", "gemma4:26b-a4b-it-qat")
     return e.get("apiModel") or MODEL
+
+
+def engine_dict():
+    """engine.json 원본(라우터가 mode 를 보고 판단한다)."""
+    return _engine()
 
 
 def model_lite():

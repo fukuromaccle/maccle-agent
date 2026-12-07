@@ -36,6 +36,8 @@ CANCEL = STATE / "cancel.json"
 
 # 텔레그램 진행 표시에 쓸 도구 이름 (영문이 그대로 보이면 무슨 일인지 모른다)
 BROWSER_USED = [False]
+CUR_MODEL = [""]     # 지금 도는 작업의 모델(예약별 지정 가능)
+CUR_TITLE = [""]     # 지금 도는 작업의 제목(진행 카드에 보인다)
 
 STEP_LABEL = {
     "goto": "페이지 여는 중",
@@ -88,6 +90,12 @@ def beat(job_id, step=None, note="", browser=None):
     try:
         d = {"job": job_id, "pid": os.getpid(), "ts": time.time(),
              "auto": AUTO_JOB[0], "browser": BROWSER_USED[0]}
+        # 이 작업이 실제로 도는 모델. 예약은 대화 모델과 다를 수 있어서
+        # 헤더 배지가 설정값이 아니라 이 값을 보여 줘야 맞다.
+        if CUR_MODEL[0]:
+            d["model"] = CUR_MODEL[0]
+        if CUR_TITLE[0]:
+            d["title"] = CUR_TITLE[0]
         if step is not None:
             d["step"] = step
         if note:
@@ -189,7 +197,24 @@ def run_job(job_path: Path):
                 pass
             return
     goal = data["goal"]
-    model = data.get("model") or _cfg.model_main()
+    # auto 모드면 목표 문장을 0ms 규칙으로 보고 로컬/API 를 고른다.
+    # 판단이 필요한 일은 전부 API 로 보내고, 확실히 가벼운 일만 로컬로 보낸다.
+    _engine = _cfg.engine_dict() if hasattr(_cfg, "engine_dict") else {}
+    _route_reason = ""
+    model = data.get("model") or ""
+    if not model:
+        if (_engine.get("mode") or "").lower() == "auto":
+            try:
+                import router as _router
+                _m, _route_reason = _router.decide(
+                    goal, has_files=bool(data.get("images")), engine=_engine)
+                model = (_cfg.model_local() if _m == "local"
+                         else (_engine.get("apiModel") or _cfg.model_main()))
+                log(f"라우팅 {job_id}: {_m} ({_route_reason}) → {model}")
+            except Exception:
+                model = _cfg.model_main()
+        else:
+            model = _cfg.model_main()
     steps = int(data.get("max_steps", 22))
     resume = bool(data.get("resume"))
     ev = OUT / f"events-{job_id}.jsonl"
@@ -253,8 +278,12 @@ def run_job(job_path: Path):
     emit({"kind": "start", "goal": goal, "resume": resume})
     beat(job_id, 0, "시작")
 
+    CUR_MODEL[0] = model
+    CUR_TITLE[0] = (data.get("title") or "").strip()
     thread = data.get("thread") or "main"
-    auto_job = bool(data.get("scheduled") or data.get("proactive"))
+    # '지금 실행'은 예약이지만 사람이 방금 시킨 일이라 대화에 내 말풍선으로 남긴다.
+    manual = bool(data.get("manual"))
+    auto_job = bool(data.get("scheduled") or data.get("proactive")) and not manual
     # 예약·선제 작업은 대화 기록을 붙이지 않는다(매 30분 도는 예약이 대화 전체를
     # 매번 실어 보내 토큰을 태웠다). 일반 대화도 최근 6줄·줄당 250자로 줄인다.
     if auto_job:
@@ -265,6 +294,15 @@ def run_job(job_path: Path):
             hist = "\n".join(line[:250] for line in hist.split("\n"))
     full_goal = goal + ("\n\n[앞선 대화]\n" + hist if hist else "")
     AUTO_JOB[0] = auto_job
+    if manual and not resume:
+        # 예약 탭에서 누른 '지금 실행'도 내가 시킨 말로 남긴다.
+        # 웹이 누른 즉시 이미 남겼으면 두 번 쓰지 않는다.
+        try:
+            said = "「%s」 예약을 지금 실행해 주세요." % (data.get("title") or goal[:20])
+            if not store.recent_user_said(said):
+                store.append_message("user", said, thread=thread)
+        except Exception:
+            pass
     if not resume and not auto_job:
         store.ensure_progress_message(job_id, "생각 중…", data.get("title", ""),
                                       thread=thread, model=model)
@@ -279,6 +317,34 @@ def run_job(job_path: Path):
                                job_id=job_id, resume=resume, images=imgs)
     except agent.Paused as p:
         paused = p
+    except getattr(agent, "Escalate", ()) as esc:
+        # 로컬 모델로 감당이 안 되는 일 → 같은 목표를 API 모델로 새로 시작한다.
+        _why = getattr(esc, "reason", "로컬 한계")
+        emit({"kind": "log", "text": "로컬로는 어려워 API로 넘깁니다: " + str(_why)[:60]})
+        try:
+            _api = _engine.get("apiModel") or _cfg.model_main()
+            _nid = time.strftime("%H%M%S") + "-" + str(int(time.time() * 1000) % 10000)
+            _p = {"id": _nid, "goal": goal, "model": _api,
+                  "max_steps": steps, "thread": data.get("thread") or "main"}
+            if data.get("reply_telegram"):
+                _p["reply_telegram"] = data["reply_telegram"]
+            if data.get("images"):
+                _p["images"] = data["images"]
+            (QUEUE / f"{_nid}.json").write_text(json.dumps(_p, ensure_ascii=False))
+            log(f"로컬→API 에스컬레이션 {job_id} → {_nid} ({_why})")
+            store.update_message(job_id, "더 정확한 판단이 필요해 API 모델로 이어서 합니다.")
+        except Exception:
+            log("에스컬레이션 실패:\n" + traceback.format_exc())
+        try:
+            agent.clear_state(job_id)
+        except Exception:
+            pass
+        clear_running(job_id)
+        try:
+            job_path.rename(DONE / job_path.name)
+        except Exception:
+            pass
+        return
     except Exception as e:
         err_text = f"{type(e).__name__}: {e}"
         emit({"kind": "log", "text": f"오류: {err_text}"})
@@ -295,9 +361,19 @@ def run_job(job_path: Path):
             fail_msg = ("답을 만드는 쪽에서 오류가 났어요" +
                         (f" (코드 {code})" if code else "") +
                         ". 다시 시도해 주세요.")
+        elif "TargetClosedError" in err_text or "has been closed" in err_text:
+            fail_msg = ("브라우저 탭이 닫혀서 하던 일이 끊겼어요. 다시 시키면 이어서 할게요.")
+        elif "Timeout" in err_text or "timeout" in err_text:
+            fail_msg = ("사이트가 응답을 늦게 해서 기다리다 멈췄어요. 다시 시도해 주세요.")
+        elif "login" in err_text.lower() or "로그인" in err_text:
+            fail_msg = ("로그인이 풀려서 멈췄어요. 화면에 뜨는 로그인 카드에서 다시 로그인해 주세요.")
         else:
-            fail_msg = ("작업 중 문제가 생겨 멈췄어요. 다시 시도해 주세요.\n\n"
-                        + err_text[:120])
+            # 스택트레이스를 사용자에게 그대로 보여 주지 않는다.
+            # 2026-12-06 에 대화창에 Traceback 이 그대로 찍혀 나왔다.
+            first = (err_text.strip().splitlines() or [""])[-1][:100]
+            fail_msg = ("작업 중 문제가 생겨 멈췄어요. 다시 시도해 주세요.")
+            if first and "Error" not in first and len(first) < 80:
+                fail_msg += f"\n\n({first})"
         answer = fail_msg
 
     if paused:
@@ -358,7 +434,7 @@ def run_job(job_path: Path):
     if auto:
         # 사용자가 시킨 게 아니라 알아서 한 일 → 안 읽음 표시를 남긴다
         store.append_message("assistant", answer, thread=thread,
-                             job=job_id, unread=True, model=model,
+                             job=job_id, unread=True, done=True, model=model,
                              origin=_origin_label(data),
                              title=data.get("title", ""))
         try:
@@ -389,7 +465,25 @@ def run_job(job_path: Path):
             pass
     if "done" not in job_events_read(job_id):
         emit({"kind": "done", "answer": answer, "auto": auto, "model": model})
+    # 작업이 끝나기 직전에 사용자가 보낸 말이 아직 남아 있으면 이어서 처리한다.
+    # (마지막 단계 뒤에 도착해 반영되지 못한 말을 버리면 사용자는 답을 못 받는다)
+    try:
+        _left = agent.drain_notes(job_id)
+    except Exception:
+        _left = []
+    if _left:
+        _txt = "\n".join(_left)
+        _nid = time.strftime("%H%M%S") + "-" + str(int(time.time() * 1000) % 10000)
+        _p = {"id": _nid, "goal": _txt, "model": model, "max_steps": 22,
+              "thread": data.get("thread") or "main"}
+        try:
+            (QUEUE / f"{_nid}.json").write_text(json.dumps(_p, ensure_ascii=False))
+            log(f"작업 중 온 말을 이어서 처리 {_nid}")
+        except Exception:
+            pass
     clear_running(job_id)
+    CUR_MODEL[0] = ""
+    CUR_TITLE[0] = ""
     log(f"작업 끝 {job_id}")
     job_path.rename(DONE / job_path.name)
 
@@ -431,15 +525,52 @@ def recover_orphans():
         pass
 
 
+LOCK = STATE / "runqueue.lock"
+
+
+def _take_lock():
+    """실행기는 하나만 큐를 소비한다. 잠금 파일에 적힌 pid 가 살아 있으면
+    이 프로세스는 아무 일도 하지 않고 조용히 물러난다.
+    (예전 사본이 남아 실행기가 두 개 뜨면 같은 예약이 두 번 돌았다.)"""
+    try:
+        if LOCK.exists():
+            try:
+                pid = int(LOCK.read_text().strip() or 0)
+            except Exception:
+                pid = 0
+            if pid and pid != os.getpid():
+                try:
+                    os.kill(pid, 0)          # 살아 있는지 확인(신호는 보내지 않음)
+                    return False
+                except OSError:
+                    pass                     # 죽은 pid → 잠금을 넘겨받는다
+        LOCK.write_text(str(os.getpid()))
+        return True
+    except Exception:
+        return True
+
+
+def _drop_lock():
+    try:
+        if LOCK.exists() and LOCK.read_text().strip() == str(os.getpid()):
+            LOCK.unlink()
+    except Exception:
+        pass
+
+
 def main():
     for d in (QUEUE, DONE, OUT, WAITING, STATE):
         d.mkdir(parents=True, exist_ok=True)
+    if not _take_lock():
+        log("다른 실행기가 이미 돌고 있어 이 프로세스는 물러난다")
+        return
     log("큐 실행기 v4 시작")
     recover_orphans()
 
     def on_term(signum, frame):
         log(f"신호 {signum} — 실행 표시 정리하고 종료")
         clear_running()
+        _drop_lock()
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, on_term)

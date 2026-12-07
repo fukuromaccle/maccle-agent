@@ -41,6 +41,16 @@ def main():
     text = REPORT.read_text().strip()
     if not text:
         return
+    # 야간 감사 결과가 있으면 보고 끝에 붙인다(따로 파일을 열지 않아도 보이게).
+    audit = AGENT / "audit" / (datetime.date.today().isoformat() + ".md")
+    if audit.exists():
+        try:
+            body = audit.read_text(encoding="utf-8")
+            # '## F. 모델 분석' 부터는 길어서 앞부분만.
+            keep = body.split("## F.")[0]
+            text = text + "\n\n---\n\n" + keep.strip()
+        except Exception:
+            pass
     # 라벨은 "먼저 알려드려요 · 아침 보고" 로 읽히게. origin 에 제목을 겹쳐 넣지 않는다.
     rec = {"role": "assistant", "text": text, "ts": __import__("time").time(),
            "unread": True, "origin": "아침 보고", "title": ""}

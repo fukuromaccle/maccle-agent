@@ -8,13 +8,14 @@
 결과: ~/agent/logs/uicheck-<시각>.json
 """
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 import paths as _paths
 AGENT = _paths.HOME
-URL = "http://127.0.0.1:8765/"
+URL = os.environ.get("MACCLE_CHECK_URL") or "http://127.0.0.1:8765/"
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
       "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
 
@@ -66,6 +67,26 @@ def main():
             pg.wait_for_timeout(600)
             if t != "chat" and pg.locator("#pageview > *").count() == 0:
                 missing.append(f"{t} 탭이 비어 있음")
+
+        # 3-1) 레이아웃 점검.
+        # 배포 게이트는 '지금 활성 슬롯(옛 코드)'을 검사하므로, 새 기능이
+        # 없다고 실패시키면 안 된다(그러면 새 UI 배포가 영영 안 된다).
+        # 스킨이 피클이면 헤더가 둥근 카드인지만 보고, 없으면 건너뛴다.
+        skin = pg.evaluate("document.documentElement.getAttribute('data-skin')")
+        if skin == "pickle":
+            hdr = pg.evaluate("""() => {
+                const h = document.querySelector('header');
+                if (!h) return null;
+                return getComputedStyle(h).borderRadius;
+            }""")
+            if hdr in ("0px", ""):
+                missing.append("피클 헤더가 둥근 카드가 아님(테두리 반경 0)")
+        # 보관함 세그먼트는 새 UI 에만 있다. 있으면 2개인지 본다.
+        pg.click('#tabbar button[data-tab="lib"]')
+        pg.wait_for_timeout(500)
+        segn = pg.locator("#libseg button").count()
+        if segn and segn < 2:
+            missing.append("보관함 세그먼트가 2개 미만")
 
         # 4) 말풍선 동작 단추
         pg.click('#tabbar button[data-tab="chat"]')

@@ -70,6 +70,19 @@ footer{flex:0 0 auto;padding:8px 12px calc(10px + env(safe-area-inset-bottom));
 .over h2{font-size:19px;margin:0 0 10px}
 .over p{color:var(--ink-2);font-size:14.5px;line-height:1.6;margin:0}
 </style>
+<style>
+.mdtablewrap{overflow-x:auto;margin:8px 0;max-width:100%}
+.mdtable{border-collapse:collapse;font-size:13px;line-height:1.5}
+.mdtable th,.mdtable td{border:1px solid #e3e3e3;padding:6px 9px;text-align:left;vertical-align:top}
+.mdtable th{background:#f5f5f5;font-weight:700}
+.mdl{margin:6px 0;padding-left:20px}
+.mdl li{margin:2px 0}
+.mdh{font-weight:700;margin:8px 0 4px}
+blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid #ddd;color:#666}
+code{background:#f0f0f0;border-radius:4px;padding:1px 4px;font-size:.92em}
+pre{background:#f0f0f0;border-radius:8px;padding:10px;overflow-x:auto}
+pre code{background:none;padding:0}
+</style>
 </head>
 <body>
 <header>
@@ -170,12 +183,60 @@ let lastKey = '';
 
 function esc(s){ return (s||'').replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
+/* 게스트 화면도 본 화면과 같은 모양으로 읽히게 — 굵게·코드·링크·목록·표.
+   외부 라이브러리를 쓰지 않고 필요한 만큼만 처리한다. */
+function gInline(x){
+  return x
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
+}
+function gfmt(t){
+  let s = esc(t||'');
+  const codes=[];
+  s=s.replace(/```[a-zA-Z]*\n([\s\S]*?)```/g,(m,body)=>{ codes.push(body.replace(/\n$/,'')); return '\u0000C'+(codes.length-1)+'\u0000'; });
+  const lines=s.split('\n');
+  let out=[], buf=[], obuf=[], numSeq=0, obufStart=1, tbuf=[], tSep=false;
+  const flush=()=>{
+    if(buf.length){ out.push('<ul class="mdl">'+buf.map(x=>'<li>'+gInline(x)+'</li>').join('')+'</ul>'); buf=[]; }
+    if(obuf.length){ out.push('<ol class="mdl"'+(obufStart>1?' start="'+obufStart+'"':'')+'>'+obuf.map(x=>'<li>'+gInline(x)+'</li>').join('')+'</ol>'); obuf=[]; }
+  };
+  const flushT=()=>{
+    if(!tbuf.length){ tbuf=[]; tSep=false; return; }
+    const head=tSep?tbuf[0]:null, body=tSep?tbuf.slice(1):tbuf;
+    let h='<div class="mdtablewrap"><table class="mdtable">';
+    if(head) h+='<thead><tr>'+head.map(c=>'<th>'+gInline(c)+'</th>').join('')+'</tr></thead>';
+    h+='<tbody>'+body.map(r=>'<tr>'+r.map(c=>'<td>'+gInline(c)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+    out.push(h); tbuf=[]; tSep=false;
+  };
+  lines.forEach(ln=>{
+    let m;
+    if(/^\s*\|.*\|\s*$/.test(ln)){
+      flush();
+      const cells=ln.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(c=>c.trim());
+      if(cells.length && cells.every(c=>/^:?-{1,}:?$/.test(c))){ if(tbuf.length) tSep=true; return; }
+      tbuf.push(cells); return;
+    }
+    if(tbuf.length) flushT();
+    if(m=ln.match(/^\s*(?:>|&gt;)\s?(.*)$/)){ flush(); out.push('<blockquote>'+gInline(m[1])+'</blockquote>'); return; }
+    if(m=ln.match(/^\s*[-•*]\s+(.*)$/)){ if(obuf.length) flush(); buf.push(m[1]); return; }
+    if(m=ln.match(/^\s*\d+[.)]\s+(.*)$/)){ if(buf.length) flush(); numSeq++; if(!obuf.length) obufStart=numSeq; obuf.push(m[1]); return; }
+    if(m=ln.match(/^\s*#{1,4}\s+(.*)$/)){ flush(); numSeq=0; out.push('<div class="mdh">'+gInline(m[1])+'</div>'); return; }
+    flush(); out.push(gInline(ln));
+  });
+  flush(); flushT();
+  let html=out.join('\n');
+  html=html.replace(/\u0000C(\d+)\u0000/g,(m,i)=>'<pre><code>'+esc(codes[+i])+'</code></pre>');
+  html=html.replace(/\n{3,}/g,'\n\n');
+  return html;
+}
+
 function bubble(role, text){
   const row = document.createElement('div');
   row.className = 'row ' + (role==='user' ? 'me' : 'ai');
   const b = document.createElement('div');
   b.className = 'bub';
-  b.innerHTML = esc(text).replace(/\n/g,'<br>');
+  b.innerHTML = role==='user' ? esc(text).replace(/\n/g,'<br>') : gfmt(text);
   row.appendChild(b);
   log.appendChild(row);
   return row;

@@ -34,6 +34,38 @@ QUEUE = AGENT / "queue"
 ACCESS = AGENT / "access_code.txt"
 LOG = AGENT / "logs" / "telegram.log"
 RUNNING = AGENT / "state" / "running.json"
+WAITING = AGENT / "waiting"
+HANDOFF = AGENT / "handoff"
+
+
+def _waiting_handoff():
+    for f in sorted(WAITING.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if (d.get("kind") or "") == "handoff":
+            return d
+    return None
+
+
+def _resume_handoff():
+    moved = []
+    for f in sorted(WAITING.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if (d.get("kind") or "") != "handoff":
+            continue
+        d["resume"] = True
+        try:
+            (QUEUE / f"{d['id']}.json").write_text(json.dumps(d, ensure_ascii=False))
+            f.unlink()
+            moved.append(d["id"])
+        except Exception:
+            pass
+    return moved
 
 API = "https://api.telegram.org/bot{token}/{method}"
 
@@ -226,6 +258,25 @@ def handle_message(token, st, msg):
     if not text and not files:
         send(token, chat_id, "글이나 파일을 보내 주세요.")
         return
+
+    # 사람 차례(캡차·보안문자·인증)로 멈춰 있으면, 이 답을 그 작업에 넣고
+    # 바로 이어서 진행한다. 새 일로 보내면 멈춰 있던 작업이 사라진다.
+    if not files:
+        w = _waiting_handoff()
+        if w and text and text.strip().lower() not in (
+                "그만", "취소", "중지", "멈춰", "멈춰줘", "스탑", "stop"):
+            HANDOFF.mkdir(parents=True, exist_ok=True)
+            (HANDOFF / "choice.txt").write_text(text.strip(), encoding="utf-8")
+            (HANDOFF / "done").write_text("1")
+            for ff in HANDOFF.glob("req-*.json"):
+                try:
+                    ff.unlink()
+                except Exception:
+                    pass
+            moved = _resume_handoff()
+            send(token, chat_id, "답을 받았어요. 이어서 진행합니다.")
+            log(f"텔레그램 답장으로 재개 {moved}")
+            return
 
     goal = text or "이 첨부를 읽고 무엇인지 알려줘."
     if files:

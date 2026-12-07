@@ -1,10 +1,11 @@
 #!/bin/bash
 # 재부팅 뒤 맥미니 에이전트가 제대로 살아났는지 한 번에 점검한다.
-# 실행: bash ~/agent/app/healthcheck.sh
+# 실행: bash ~/maccle/current/app/healthcheck.sh
 # 결과는 ~/agent/logs/health.log 에도 남는다.
 set -u
 AG="$HOME/agent"
-APP="$AG/app"
+APP="$(cd "$(dirname "$0")" && pwd)"
+VPY="$(cd "$APP/.." && pwd)/.venv/bin/python"
 LOG="$AG/logs/health.log"
 mkdir -p "$AG/logs"
 ok=0; bad=0
@@ -38,7 +39,7 @@ fi
 # 5) Gemini 키 (있는지만이 아니라 실제로 통하는지도 본다)
 [ -s "$AG/secrets/gemini.key" ]; chk "Gemini 키" $?
 if [ -s "$AG/secrets/gemini.key" ]; then
-  KEYOK=$(cd "$AG/app" && .venv/bin/python "$AG/app/keycheck.py" 2>/dev/null)
+  KEYOK=$(cd "$APP" && "$VPY" "$APP/keycheck.py" 2>/dev/null)
   chk "Gemini 응답" "${KEYOK:-1}"
 fi
 
@@ -77,7 +78,7 @@ else
 fi
 
 # 9) 저장 파일이 깨지지 않았는지 (깨진 줄은 조용히 사라져 대화가 없어진 것처럼 보인다)
-BADJSON=$(cd "$AG/app" && .venv/bin/python "$AG/app/jsoncheck.py" 2>/dev/null)
+BADJSON=$(cd "$APP" && "$VPY" "$APP/jsoncheck.py" 2>/dev/null)
 if [ -z "$BADJSON" ]; then say "  ✓ 저장 파일 이상 없음"; ok=$((ok+1));
 else say "  ✗ 저장 파일 깨짐: $BADJSON"; bad=$((bad+1)); fi
 
@@ -88,7 +89,7 @@ else say "  ✗ 디스크 부족 ${FREE}MB"; bad=$((bad+1)); fi
 
 # 11) 텔레그램 다리 (토큰 있고, 받는 대화가 연결돼 있고, 최근 오류 없음)
 if [ -s "$AG/secrets/telegram.key" ]; then
-  TGOK=$(cd "$AG/app" && .venv/bin/python - <<'PY' 2>/dev/null
+  TGOK=$(cd "$APP" && "$VPY" - <<'PY' 2>/dev/null
 import json,sys,time
 from pathlib import Path
 AG=Path.home()/"agent"
@@ -115,7 +116,7 @@ if log.exists():
         except Exception:
             continue
         if (now-t).total_seconds()>1800: continue
-        if "오류" in l and "일시 오류" not in l:
+        if "오류" in l and "일시 오류" not in l and "ConnectError" not in l and "Timed out" not in l:
             bad+=1
 print(0 if bad<5 else 1)
 PY
@@ -130,8 +131,8 @@ else
 fi
 
 # 21) 화면 점검 — 페이지가 통째로 깨졌는지(코드가 화면에 찍히는 사고) 본다
-if [ -x "$APP/.venv/bin/python" ] && curl -s -m 3 http://127.0.0.1:8765/ >/dev/null 2>&1; then
-  UIJSON=$("$APP/.venv/bin/python" "$APP/uicheck.py" 2>/dev/null | tail -1)
+if [ -x "$VPY" ] && curl -s -m 3 http://127.0.0.1:8765/ >/dev/null 2>&1; then
+  UIJSON=$("$VPY" "$APP/uicheck.py" 2>/dev/null | tail -1)
   case "$UIJSON" in
     *'"ok": true'*) say "  ✓ 화면 정상(오류·빠진 부품 없음)"; ok=$((ok+1));;
     "") say "  - 화면 점검 건너뜀";;

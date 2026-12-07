@@ -59,6 +59,18 @@ class Paused(Exception):
         self.payload = payload
 
 
+class Escalate(Exception):
+    """로컬 모델로는 감당이 안 되는 일을 만났을 때 API 로 넘긴다.
+
+    실행 중간에 형식을 바꾸는 대신, 큐 실행기가 같은 목표를 API 모델로
+    새로 시작한다(로컬이 한 일은 버린다 — 어차피 판단이 필요한 일이다).
+    """
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 JOBSTATE = AGENT / "state"
 
 
@@ -501,8 +513,8 @@ TOOLS = [{
              "label": {"type": "STRING",
                        "description": "사진 아래 보일 짧은 이름(예: T ID 로그인 QR)"}},
              "required": ["source"]}},
-        {"name": "app_record",
-         "description": "BlueStacks의 기록앱 앱에 수유·이유식·간식·낮잠·기저귀·투약 기록을 실제로 입력한다. "
+        {"name": "babytime",
+         "description": "BlueStacks의 베이비타임 앱에 수유·이유식·간식·낮잠·기저귀·투약 기록을 실제로 입력한다. "
                         "홈 아이콘을 눌러 즉시 저장한 뒤 편집화면에서 시각·종류·메모를 고쳐 저장하고, "
                         "저장 뒤 목록을 다시 읽어 실제로 들어갔는지 검증한다. 한 건에 1~2분, 여러 건이면 10분까지 걸린다. "
                         "메모 맨 앞에는 스크립트가 '(자동화 기입)' 을 자동으로 붙인다.",
@@ -520,17 +532,17 @@ TOOLS = [{
              "date": {"type": "STRING",
                       "description": "verify 일 때 대조할 날짜 YYYY-MM-DD. 비우면 오늘."}},
              "required": ["action"]}},
-        {"name": "note_sync",
-         "description": "알림장 오늘 자 '원에서 가정으로' 알림장의 글과 사진을 메모앱 타임라인에 중복 없이 올린다. "
-                        "알림장 자동 로그인, 중복 판정, 공개범위(비공개면 중단), 발행 후 타임라인 검증까지 스크립트가 스스로 한다. "
+        {"name": "bebememo",
+         "description": "키즈노트 오늘 자 '원에서 가정으로' 알림장의 글과 사진을 베베메모 타임라인에 중복 없이 올린다. "
+                        "키즈노트 자동 로그인, 중복 판정, 공개범위(비공개면 중단), 발행 후 타임라인 검증까지 스크립트가 스스로 한다. "
                         "1~5분 걸린다.",
          "parameters": {"type": "OBJECT", "properties": {
              "dry_run": {"type": "BOOLEAN",
                          "description": "true 면 수집·중복 비교까지만 하고 실제 발행은 하지 않는다."},
              "date": {"type": "STRING", "description": "대상 날짜 YYYY-MM-DD. 비우면 오늘."},
              "report_only": {"type": "BOOLEAN",
-                             "description": "true 면 알림장 글·사진 목록만 JSON 으로 받고 메모앱에는 아무것도 올리지 않는다. "
-                                            "기록앱 입력 항목을 뽑을 때 알림장 원문을 읽는 용도."}},
+                             "description": "true 면 알림장 글·사진 목록만 JSON 으로 받고 베베메모에는 아무것도 올리지 않는다. "
+                                            "베이비타임 입력 항목을 뽑을 때 알림장 원문을 읽는 용도."}},
              "required": []}},
         {"name": "observe_screen",
          "description": "현재 크롬 탭의 화면과 요소 목록을 지금 확인한다. 브라우저를 직접 다뤄야 할 때만 부른다.",
@@ -599,11 +611,11 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
 - 전자소송(ecfs.scourt.go.kr) '진행중사건' 목록이면 사건번호(`2026카확1830` 같은) 링크 또는 행의 `매뉴선택`/`상세` 를 눌러 **진행내역**(접수·송달·결정·기일·제출서류)을 연다. 상세는 새 창/팝업으로 뜰 수 있으니 열린 탭을 모두 확인하고, 팝업이 뜨면 그 팝업을 읽는다. 읽은 뒤에는 원래 목록 탭으로 돌아온다.
 - 상세 화면에서 읽을 것: 사건번호·사건명·법원·재판부·당사자·접수일·진행상태와 **진행내역 각 줄의 날짜와 내용**(가장 최근 것부터), 다음 기일이 있으면 그 날짜·시각·법정.
 - 불필요하게 여러 번 읽지 마라. 진행이 막히면 12단계 안에 판단하라.
-- **기록앱 입력은 `app_record` 도구를 쓴다.** mac_app(shell)으로 `record_app.py` 를 돌리지 마라 — 셸은 180초에서 끊기고 한 건에 1~2분씩 걸린다.
-  먼저 `app_record` action=list 로 오늘 목록을 읽어 이미 있는 항목을 빼고, 남은 것만 action=add 로 entries(JSON 배열)에 넣는다.
+- **베이비타임 입력은 `babytime` 도구를 쓴다.** mac_app(shell)으로 `babytime_adb.py` 를 돌리지 마라 — 셸은 180초에서 끊기고 한 건에 1~2분씩 걸린다.
+  먼저 `babytime` action=list 로 오늘 목록을 읽어 이미 있는 항목을 빼고, 남은 것만 action=add 로 entries(JSON 배열)에 넣는다.
   결과의 `ok`/`count`/`results` 를 그대로 확인하고, 실패한 항목이 있으면 한 번만 다시 넣는다. 그래도 실패하면 성공이라고 말하지 마라.
-- **메모앱 업로드도 `note_sync` 도구를 쓴다.** mac_app(shell) 로 `note_sync.py` 를 돌리지 마라(180초에서 끊긴다).
-  먼저 `note_sync` dry_run=true 로 무엇이 올라갈지 확인하고, 올릴 것이 있으면 dry_run 없이 한 번 더 부른다. 출력의 마지막 줄들(공개 범위·발행 결과·검증)을 그대로 근거로 답한다.
+- **베베메모 업로드도 `bebememo` 도구를 쓴다.** mac_app(shell) 로 `sync_bebememo.py` 를 돌리지 마라(180초에서 끊긴다).
+  먼저 `bebememo` dry_run=true 로 무엇이 올라갈지 확인하고, 올릴 것이 있으면 dry_run 없이 한 번 더 부른다. 출력의 마지막 줄들(공개 범위·발행 결과·검증)을 그대로 근거로 답한다.
 
 예약·목표:
 - "매일 아침 8시에 ~", "내일 3시에 ~해줘" 처럼 앞으로 자동으로 할 일이면 add_schedule 로 건다.
@@ -1306,6 +1318,40 @@ def _sched_summary(goal, limit=70):
     return s or str(goal or "")[:limit]
 
 
+# 사람이 직접 읽어야 하는 작은 그림(QR·캡차)을 찾아 따로 잘라 낸다.
+# 전체 화면 캡처만 보내면 폰에서는 글자가 뭉개져 읽을 수 없다.
+_CROP_SELECTORS = (
+    "img[src*='captcha' i]", "img[id*='captcha' i]", "img[alt*='캡차']",
+    "img[alt*='보안문자']", "canvas[id*='captcha' i]", ".captcha img", "#captcha img",
+    "#captcha", ".captcha",
+    "img[src*='qrcode' i]", "img[src*='qr' i]", "canvas[aria-label*='QR' i]",
+    "#qr img", ".qr img", "#qr", ".qr",
+)
+
+
+def _crop_focus(page):
+    """QR·캡차로 보이는 요소를 잘라 저장하고 경로를 돌려준다. 없으면 None."""
+    for sel in _CROP_SELECTORS:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() == 0:
+                continue
+            box = loc.bounding_box()
+            if not box:
+                continue
+            # 너무 작으면(아이콘) 또는 너무 크면(배경) 건너뛴다
+            if box["width"] < 40 or box["height"] < 40:
+                continue
+            if box["width"] > 900 or box["height"] > 900:
+                continue
+            path = OUT / f"focus-{int(time.time())}.png"
+            loc.screenshot(path=str(path))
+            return str(path)
+        except Exception:
+            continue
+    return None
+
+
 def do_handoff(page, reason, emit, wait=False, kind="other", options=None, recommend=0):
     done_flag = HANDOFF / "done"
     if done_flag.exists():
@@ -1322,6 +1368,14 @@ def do_handoff(page, reason, emit, wait=False, kind="other", options=None, recom
         pass
     rec = {"reason": reason, "url": page.url, "shot": str(shot),
            "kind": (kind or "other")}
+    # 캡차·QR·본인인증이면 읽어야 할 부분만 잘라 함께 보낸다.
+    if (kind or "other") in ("captcha", "identify", "login"):
+        try:
+            focus = _crop_focus(page)
+            if focus:
+                rec["focus"] = Path(focus).name
+        except Exception:
+            pass
     _opts = [o for o in (options or []) if str(o).strip()][:4]
     if _opts:
         rec["options"] = _opts
@@ -1331,7 +1385,8 @@ def do_handoff(page, reason, emit, wait=False, kind="other", options=None, recom
     # 'kind' 는 사건 종류(handoff)라 카드 종류는 hkind 로 넘긴다.
     # 예전엔 kind= 로 넘겨 사건 종류를 덮어써서 SSE handoff 가 화면에 안 닿았다.
     emit("handoff", reason=reason, url=page.url, hkind=(kind or "other"),
-         options=_opts, recommend=int(recommend or 0))
+         options=_opts, recommend=int(recommend or 0),
+         focus=rec.get("focus") or "")
     print(f"=== 사람 필요: {reason} ===", flush=True)
     if not wait:
         return
@@ -1346,6 +1401,39 @@ def do_handoff(page, reason, emit, wait=False, kind="other", options=None, recom
             done_flag.unlink()
 
 
+# 로컬 모델이 도구 호출을 글자로 흉내 내는 경우가 있다.
+#   finish {answer: "1 + 5는 6이에요"} / finish({"answer": ...}) / finish(answer=...)
+# 그대로 내보내면 사용자에게 도구 문법이 그대로 보인다(2026-12-07 실측).
+_FIN_CALL = (r'finish\s*[\(\{]\s*[\{\[]?\s*["\']?answer["\']?\s*[:=]\s*'
+             r'(?P<a>.*?)["\']?\s*[\}\]]?\s*[\}\)]')
+
+
+def _unquote(v):
+    v = (v or "").strip()
+    while len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1].strip()
+    return v.strip("\"'")
+
+
+def _strip_finish_text(said):
+    """글 전체나 끝에 붙은 finish 호출을 벗겨 안쪽 답만 남긴다.
+
+    문장 중간에 섞인 호출은 건드리지 않는다(설명문을 잘라 먹지 않게).
+    """
+    s = (said or "").strip()
+    if not s:
+        return s
+    m = re.fullmatch(_FIN_CALL, s, flags=re.S | re.I)
+    if m and _unquote(m.group("a")):
+        return _unquote(m.group("a"))
+    m = re.search(_FIN_CALL + r'\s*$', s, flags=re.S | re.I)
+    if m and _unquote(m.group("a")):
+        return _unquote(m.group("a"))
+    s = re.sub(r'^\s*finish\s*$', '', s, flags=re.I)
+    s = re.sub(r'\n*\s*finish\s*$', '', s, flags=re.I)
+    return s.strip()
+
+
 def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
         job_id=None, resume=False, images=None, restricted=False):
     HANDOFF.mkdir(parents=True, exist_ok=True)
@@ -1354,6 +1442,9 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
     # (finish 를 못 부르고 끝나면 큐가 이 값을 그대로 집어 간다)
     LAST_NEXT[0] = ""
     use_gemini = not is_local_model(model)
+    _BROWSER_TOOLS = {"goto", "click", "type", "scroll", "observe_screen",
+                      "press", "back", "select_option", "upload"}
+    _local_fails = [0]
     DYN_PREFIX = [""]     # gemini 전용: 작업마다 달라지는 정보(첫 user 메시지 앞에 붙인다)
 
     def push_tool_result(name, obs):
@@ -1532,9 +1623,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 if use_gemini and DYN_PREFIX[0]:
                     _goal_line += DYN_PREFIX[0] + "\n\n"
                 _goal_line += f"목표: {goal}\n\n"
+            # 브라우저를 안 쓰는 작업에는 이전 탭 주소를 넣지 않는다.
+            # (2026-12-06 실제: 테슬라 탭이 열려 있던 상태에서 날씨 점검을 하면
+            #  프롬프트에 테슬라 URL 이 실려 엉뚱하게 언급했다)
+            _url_line = f"현재 URL: {page.url}\n" if browser_active else ""
             prompt = (
                 _goal_line +
-                f"현재 URL: {page.url}\n"
+                _url_line
                 + _screen +
                 f"[이미 한 행동]\n{hist_txt}\n\n"
                 + (f"(!) 같은 화면이 {same_view}번 반복됐다. 다른 방법을 써라.\n" if same_view >= 2 else "")
@@ -1602,9 +1697,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                         # 로컬 모델은 도구 대신 그냥 글로 답하는 경우가 많다.
                         # 예전엔 그 답을 버리고 다음 단계로 넘어가, 답을 다 써 놓고도
                         # '단계 한도'로 끝났다(2026-12-06 실측: 날씨·모델명 질문).
-                        said = (m.get("content") or "").strip()
-                        # 로컬 모델이 끝에 "finish" 를 글자로 붙이는 경우가 있다.
-                        said = re.sub(r"\n*\s*finish\s*$", "", said, flags=re.I).strip()
+                        said = _strip_finish_text((m.get("content") or "").strip())
                         if said:
                             emit("done", answer=said)
                             if job_id:
@@ -1620,10 +1713,16 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             except Exception as e:
                 print(f"모델 오류: {type(e).__name__}: {e}", flush=True)
                 emit("log", text=f"모델 오류: {e}")
+                # 로컬 모델이 두 번 연속 실패하면 API 로 넘긴다.
+                if not use_gemini:
+                    _local_fails[0] += 1
+                    if _local_fails[0] >= 2:
+                        raise Escalate("로컬 모델이 두 번 연속 실패: %s" % type(e).__name__)
                 # 조용히 None 을 돌려주면 화면에 원시 오류가 그대로 남는다.
                 # 큐 실행기가 사람 말로 바꿔 남기도록 그대로 올린다.
                 raise
 
+            _local_fails[0] = 0
             sig = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
             if sig == repeat_sig:
                 repeat_n += 1
@@ -1655,6 +1754,11 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                history, page.url)
                 except Exception:
                     pass
+
+            # 안전망: 로컬 모델이 브라우저 조작을 시도하면 API 로 넘긴다.
+            # (로컬 26B 는 화면 판단이 약해 실사용에서 자주 헛돈다 — 2026-12-05 실측)
+            if (not use_gemini) and name in _BROWSER_TOOLS:
+                raise Escalate("로컬 모델이 브라우저 도구(%s)를 부름" % name)
 
             if restricted and name in GUEST_BLOCKED:
                 obs = ("게스트 모드에서는 쓸 수 없는 기능입니다. "
@@ -1986,9 +2090,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                         _q = args.get("query") or ""
                         _svcs = _all_svcs or [svc]
                         _blocks, _hits = [], 0
+                        _infos = {}
                         for _s in _svcs:
                             try:
-                                _rows = mailclient.search(_s, _q, args.get("count") or 10)
+                                _info = {}
+                                _rows = mailclient.search(_s, _q, args.get("count") or 10,
+                                                          info=_info)
+                                _infos[_s] = _info
                             except Exception as _e:
                                 _blocks.append("- %s: 검색 실패 (%s)" % (_s, type(_e).__name__))
                                 continue
@@ -2001,14 +2109,28 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                             obs = "검색 결과 %d건 (%s):\n%s" % (
                                 _hits, "/".join(_svcs), "\n".join(_blocks))
                         else:
-                            obs = ("'%s' 로 찾은 메일이 없습니다. (검색한 메일함: %s)\n"
-                                   "본문까지 보려면 먼저 list 로 최근 메일을 보고 그 uid 를 read 하세요."
-                                   % (_q, "/".join(_svcs)))
+                            _notes = []
+                            _kr = any(i.get("hangul") for i in _infos.values())
+                            _scanned = max([i.get("scanned") or 0 for i in _infos.values()] or [0])
+                            _timeout = any(i.get("timed_out") for i in _infos.values())
+                            if _kr:
+                                _notes.append(
+                                    "한글 검색어는 이 메일 서버가 지원하지 않아 최근 메일 %d건을 "
+                                    "직접 훑어봤다%s." % (_scanned, " (시간이 모자라 끝까지 못 봄)"
+                                                       if _timeout else ""))
+                                _notes.append(
+                                    "다음 방법을 써라: (1) 이름을 로마자로 (예: 송주호→songjuho), "
+                                    "(2) 상대 메일 주소의 도메인 (예: from:korea.kr), "
+                                    "(3) list 로 최근 메일을 보고 눈으로 고른 뒤 read.")
+                            obs = ("'%s' 로 찾은 메일이 없습니다. (검색한 메일함: %s)\n%s"
+                                   % (_q, "/".join(_svcs),
+                                      ("\n".join(_notes) + "\n") if _notes else
+                                      "본문까지 보려면 먼저 list 로 최근 메일을 보고 그 uid 를 read 하세요."))
                     elif _act == "read":
                         # uid 앞에 '서비스:' 가 붙어 있으면 그 계정에서 읽는다
                         _uid = str(args.get("uid") or "")
-                        if ":" in _uid and _uid.split(":", 1)[0] in (
-                                "gmail", "naver", "daum", "kakao", "nate"):
+                        _known = {a["service"] for a in mailclient.accounts()}
+                        if ":" in _uid and _uid.split(":", 1)[0] in _known:
                             svc, _uid = _uid.split(":", 1)
                         r = mailclient.read(svc, _uid)
                         obs = ("보낸사람: %s\n받는사람: %s\n제목: %s\n날짜: %s\n\n%s"
@@ -2152,12 +2274,12 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 push_tool_result(name, obs)
                 continue
 
-            if name == "app_record":
+            if name == "babytime":
                 bt_act = (args.get("action") or "list").strip().lower()
                 try:
                     import subprocess as _sp
                     py = sys.executable if os.path.exists(sys.executable) else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".venv/bin/python")
-                    script = os.path.expanduser("~/agent/scripts/record_app.py")
+                    script = os.path.expanduser("~/agent/scripts/babytime_adb.py")
                     if bt_act == "verify":
                         cmd = [py, script, "verify"]
                         if args.get("date"):
@@ -2183,16 +2305,16 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     if not obs:
                         obs = "출력 없음"
                 except Exception as e:
-                    obs = f"기록앱 실행 실패: {type(e).__name__}: {e}"
-                history.append(f"app_record {bt_act}")
+                    obs = f"베이비타임 실행 실패: {type(e).__name__}: {e}"
+                history.append(f"babytime {bt_act}")
                 push_tool_result(name, obs)
                 continue
 
-            if name == "note_sync":
+            if name == "bebememo":
                 try:
                     import subprocess as _sp
                     py = sys.executable if os.path.exists(sys.executable) else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".venv/bin/python")
-                    script = os.path.expanduser("~/agent/scripts/note_sync.py")
+                    script = os.path.expanduser("~/agent/scripts/sync_bebememo.py")
                     cmd = [py, script]
                     if args.get("dry_run"):
                         cmd.append("--dry-run")
@@ -2210,8 +2332,8 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     if not obs.strip():
                         obs = "출력 없음"
                 except Exception as e:
-                    obs = f"메모앱 실행 실패: {type(e).__name__}: {e}"
-                history.append("note_sync")
+                    obs = f"베베메모 실행 실패: {type(e).__name__}: {e}"
+                history.append("bebememo")
                 push_tool_result(name, obs)
                 continue
 

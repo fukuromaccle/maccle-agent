@@ -233,17 +233,68 @@ CHECKS = {
 }
 
 
+def _local_llm_status():
+    """로컬 ollama 상태 — 켜져 있는지, 어떤 모델이 올라와 있는지, 응답 시간."""
+    try:
+        with httpx.Client(timeout=2) as c:
+            r = c.get("http://127.0.0.1:11434/api/tags")
+        if r.status_code != 200:
+            return {"state": "off", "detail": "응답 없음"}
+        tags = r.json().get("models") or []
+        names = [m.get("name") for m in tags if m.get("name")]
+        if not names:
+            return {"state": "off", "detail": "내려받은 모델 없음"}
+        # 지금 메모리에 올라와 있는지(ps) — 있으면 빠르다
+        loaded = []
+        try:
+            with httpx.Client(timeout=2) as c:
+                ps = c.get("http://127.0.0.1:11434/api/ps").json()
+            loaded = [m.get("name") for m in (ps.get("models") or []) if m.get("name")]
+        except Exception:
+            pass
+        if loaded:
+            return {"state": "ok", "detail": "올라와 있음 · " + ", ".join(loaded[:2]),
+                    "models": names[:4], "loaded": loaded[:4]}
+        return {"state": "idle", "detail": "대기 중(첫 호출 시 로드) · " + ", ".join(names[:2]),
+                "models": names[:4], "loaded": []}
+    except Exception:
+        return {"state": "off", "detail": "닿지 않아요"}
+
+
+def _active_slot():
+    try:
+        cur = (AGENT.parent / "maccle" / "current").resolve()
+        return cur.name
+    except Exception:
+        return ""
+
+
 def list_services():
-    out = []
-    for d in SERVICE_DEFS:
+    """서비스 확인을 병렬로 돌린다.
+
+    예전엔 11개를 하나씩 확인해서, 외부 서버(지도·날씨·크롬) 하나가 느리면
+    화면 전체가 그만큼 늦게 떴다. 확인끼리 의존이 없으므로 동시에 돌린다.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(d):
         item = dict(d)
         try:
             item.update(CHECKS[d["id"]]())
         except Exception:
             item.update(_unknown("확인하지 못했어요"))
-        out.append(item)
+        return item
+
+    out = []
+    try:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            out = list(ex.map(_one, SERVICE_DEFS))
+    except Exception:
+        out = [_one(d) for d in SERVICE_DEFS]
     ok = sum(1 for x in out if x.get("state") == "ok")
     return {"services": out, "ok_count": ok, "total": len(out),
+            "local_llm": _local_llm_status(),
+            "active_slot": _active_slot(),
             "checked_at": time.time()}
 
 

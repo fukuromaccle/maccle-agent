@@ -25,13 +25,17 @@ def ensure_files():
         MEMFILE.write_text("# 맥클 기억\n\n")
     if not PERSONA.exists():
         PERSONA.write_text(
-            "너는 사용자의 맥클에서 돌아가는 개인 비서다.\n"
+            "너는 사용자의 맥클에서 돌아가는 개인 비서다. 이름은 맥클.\n"
             "따뜻하고 간결하게 존댓말로 말한다. 브라우저로 실제 일을 끝낸다.\n"
         )
 
 
-def read_messages(limit=200, thread=MAIN):
-    """한 스레드의 대화만 읽는다. thread 를 주지 않으면 기본 채팅."""
+def read_messages(limit=200, thread=MAIN, offset=0):
+    """한 스레드의 대화만 읽는다. thread 를 주지 않으면 기본 채팅.
+
+    offset 은 '끝에서 몇 개를 건너뛰고 그 앞을 읽을지'다. 화면이 위로
+    올릴 때마다 옛 대화를 60개씩 더 받아 가는 데 쓴다.
+    """
     ensure_files()
     if not MSG.exists():
         return []
@@ -43,6 +47,11 @@ def read_messages(limit=200, thread=MAIN):
             continue
         if (d.get("thread") or MAIN) == thread:
             out.append(d)
+    if offset and offset > 0:
+        end = len(out) - offset
+        if end <= 0:
+            return []
+        return out[max(0, end - limit):end]
     return out[-limit:]
 
 
@@ -97,6 +106,23 @@ def clear_messages(thread=MAIN):
     except Exception:
         pass
     return dest
+
+
+def recent_user_said(text, within=180):
+    """방금 같은 말을 사용자 말풍선으로 남겼는지. 중복 방지용."""
+    ensure_files()
+    if not MSG.exists():
+        return False
+    now = time.time()
+    for ln in MSG.read_text().splitlines()[-60:]:
+        try:
+            d = json.loads(ln)
+        except Exception:
+            continue
+        if (d.get("role") == "user" and (d.get("text") or "").strip() == text.strip()
+                and now - float(d.get("ts") or 0) < within):
+            return True
+    return False
 
 
 def ensure_progress_message(job_id, text="생각 중…", title="", thread=MAIN, model=""):
@@ -169,6 +195,34 @@ def update_message(job_id, text, nxt="", model=""):
                 d["model"] = model
         rows.append(d)
     MSG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+
+
+def move_progress_to_end(job_id, thread=MAIN):
+    """진행 말풍선을 대화 맨 끝으로 옮긴다.
+
+    작업이 도는 중에 사용자가 말을 걸면, 그 말은 진행 말풍선보다 **뒤에** 저장된다.
+    그대로 두면 최종 답이 제 질문 위에 앉아 순서가 뒤집힌다(2026-12-06 신고).
+    진행 말풍선을 맨 끝으로 옮겨 '내 말 → 답' 순서를 지킨다.
+    """
+    ensure_files()
+    if not MSG.exists():
+        return False
+    rows, moved = [], None
+    for ln in MSG.read_text().splitlines():
+        try:
+            d = json.loads(ln)
+        except Exception:
+            continue
+        if (moved is None and d.get("job") == job_id and d.get("role") == "assistant"
+                and not d.get("done") and (d.get("thread") or MAIN) == thread):
+            moved = d
+            continue
+        rows.append(d)
+    if moved is None:
+        return False
+    rows.append(moved)
+    MSG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+    return True
 
 
 def mark_read():
