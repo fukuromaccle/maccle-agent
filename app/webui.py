@@ -1346,16 +1346,16 @@ details.kcard .card-m{margin-top:0}
   transition:opacity .22s,transform .22s;z-index:99;max-width:86vw;text-align:center;
 }
 #toast.on{opacity:1;transform:translate(-50%,0)}
-#search-btn,#reload-btn{
+#search-btn,#reload-btn,#hardreload-btn{
   width:32px;height:32px;border-radius:10px;border:0;
   background:transparent;color:var(--ink-3);display:grid;place-items:center;cursor:pointer;
   transition:background .15s,color .15s,transform .12s;
 }
 #reload-btn{margin-left:auto}
-#search-btn svg,#reload-btn svg{width:18px;height:18px}
-#search-btn:hover,#reload-btn:hover{background:var(--surface-2);color:var(--ink)}
+#search-btn svg,#reload-btn svg,#hardreload-btn svg{width:18px;height:18px}
+#search-btn:hover,#reload-btn:hover,#hardreload-btn:hover{background:var(--surface-2);color:var(--ink)}
 #reload-btn:active{transform:rotate(-90deg) scale(.92)}
-#reload-btn.spin svg{animation:reload-spin .7s linear}
+#reload-btn.spin svg,#hardreload-btn.spin svg{animation:reload-spin .7s linear}
 @keyframes reload-spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
 #search-btn+ .hstat{margin-left:6px}
 #searchbar{
@@ -1506,6 +1506,7 @@ details.kcard .card-m{margin-top:0}
   .hstat{margin-left:0;order:2;padding:4px 9px;font-size:11.5px}
   .hstat #hstat-t{max-width:48px}
   #reload-btn{margin-left:0;order:3;width:30px;height:30px}
+  #hardreload-btn{width:30px;height:30px}
   #search-btn{order:4;width:30px;height:30px}
 }
 /* 화면이 아주 낮은 기기(가로 모드)에서는 위 여백을 더 줄인다 */
@@ -1789,9 +1790,9 @@ html[data-tabpos="bottom"] body{padding-right:0}
   header{justify-content:flex-end;gap:10px}
   header .hstat{margin-left:0}
   header #reload-btn{margin-left:auto}
-  header #reload-btn{width:36px;height:36px}
+  header #reload-btn,header #hardreload-btn{width:36px;height:36px}
   header #search-btn{width:36px;height:36px}
-  header #search-btn svg,header #reload-btn svg{width:20px;height:20px}
+  header #search-btn svg,header #reload-btn svg,header #hardreload-btn svg{width:20px;height:20px}
   .hstat{padding:6px 13px;font-size:13px}
   #tabbar button svg{stroke-width:1.7}
   #tabbar:before{content:"맥클"}
@@ -1976,6 +1977,9 @@ html[data-skin="pickle"] .card .btn.ghost{
   </div>
   <button id="reload-btn" aria-label="새로고침" title="새로고침">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11a8.5 8.5 0 1 0-2.6 6.4"/><path d="M20.5 4.5v6.5h-6.5"/></svg>
+  </button>
+  <button id="hardreload-btn" aria-label="캐시 지우고 새로고침" title="캐시 지우고 새로고침">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11a8.5 8.5 0 1 0-2.6 6.4"/><path d="M20.5 4.5v6.5h-6.5"/><path d="M9 13.2l1.6 1.6 3.4-3.6" opacity=".75"/></svg>
   </button>
   <button id="search-btn" aria-label="대화 검색" title="대화 검색">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4.5 4.5"/></svg>
@@ -2173,6 +2177,14 @@ const log=document.getElementById('log'), goalEl=document.getElementById('goal')
     if(typing && vv && vv.height && vh && vv.height < vh-120) vh=vv.height;
     if(vh>200) root.style.setProperty('--vh', Math.round(vh)+'px');
   };
+  // '캐시 지우고 새로고침'이 붙인 ?fresh= 표식은 한 번 쓰고 지운다(주소를 깨끗하게)
+  try{
+    const u=new URL(location.href);
+    if(u.searchParams.has('fresh')){
+      u.searchParams.delete('fresh');
+      history.replaceState(null,'',u.pathname+(u.searchParams.toString()?'?'+u.searchParams:'')+u.hash);
+    }
+  }catch(e){}
   // 로드 직후엔 브라우저가 뷰포트를 몇 번 더 정리한다. 몇 차례 다시 잰다.
   fitH(); requestAnimationFrame(fitH);
   setTimeout(fitH,120); setTimeout(fitH,400); setTimeout(fitH,1200);
@@ -3825,6 +3837,32 @@ reloadBtn.onclick=()=>{
   reloadBtn.classList.remove('spin'); void reloadBtn.offsetWidth; reloadBtn.classList.add('spin');
   try{ sessionStorage.setItem('maccle.tab', curTab||'chat'); }catch(e){}
   setTimeout(()=>{ location.reload(); }, 120);
+};
+/* 캐시까지 지우고 새로고침.
+   새 화면을 올렸는데 예전 화면이 계속 보이면, 브라우저·홈화면 앱이 예전
+   파일을 캐시에서 꺼내 쓰는 것이다. 저장소(cache/localStorage 아님)·서비스워커·
+   HTTP 캐시를 비우고 주소에 새 표식을 붙여 다시 연다.
+   대화·설정 같은 localStorage 값은 지우지 않는다(사용자 데이터). */
+const hardReloadBtn=document.getElementById('hardreload-btn');
+hardReloadBtn.onclick=async ()=>{
+  hardReloadBtn.classList.remove('spin'); void hardReloadBtn.offsetWidth; hardReloadBtn.classList.add('spin');
+  try{ sessionStorage.setItem('maccle.tab', curTab||'chat'); }catch(e){}
+  toast('캐시를 지우고 새로 불러오는 중…');
+  try{
+    if(window.caches){ const ks=await caches.keys(); await Promise.all(ks.map(k=>caches.delete(k))); }
+  }catch(e){}
+  try{
+    if(navigator.serviceWorker){
+      const rs=await navigator.serviceWorker.getRegistrations();
+      await Promise.all(rs.map(r=>r.unregister()));
+    }
+  }catch(e){}
+  setTimeout(()=>{
+    // 주소에 표식을 붙여 브라우저 HTTP 캐시도 건너뛰게 한다
+    const u=new URL(location.href);
+    u.searchParams.set('fresh', String(Date.now()));
+    location.replace(u.toString());
+  }, 260);
 };
 /* 당겨서 새로고침(iOS 는 standalone 에서 기본으로 안 된다)
    ★ 여기서 window.scrollY 만 보면 안 된다. 대화는 #log 안에서 스크롤되고
