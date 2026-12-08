@@ -4790,6 +4790,11 @@ function applyLocalModel(){
      toast(pick+' 로 바꿨어요');
    }).catch(()=>toast('바꾸지 못했어요'));
 }
+function lineTest(){
+  fetch('/api/line_test',{method:'POST'}).then(r=>r.json()).then(j=>{
+    toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
+  }).catch(()=>toast('확인하지 못했어요'));
+}
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
     const logins = d.logins.length ? d.logins.map(l=>
@@ -4897,6 +4902,24 @@ function loadSettings(){
               '<button class="btn primary">키 저장</button>'+
             '</form>'+
           '</div>')+
+      '<div class="card" id="line-card">'+
+        '<div class="card-h"><div class="card-t">라인 알림</div>'+
+          '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></div>'+
+        '<div class="card-m">텔레그램으로 가는 알림을 라인으로도 받습니다. '+
+          '공식 계정의 채널 액세스 토큰과 채널 시크릿을 넣고, 그 계정에 말을 걸면 받는 사람이 자동으로 등록됩니다. '+
+          '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
+        '<form method="post" action="/line_key" class="field">'+
+          '<input type="password" name="token" placeholder="채널 액세스 토큰">'+
+          '<input type="password" name="secret" placeholder="채널 시크릿">'+
+          '<button class="btn primary">저장</button>'+
+        '</form>'+
+        '<div class="card-m dim" id="line-state">'+
+          ((d.line&&d.line.ready)?'받는 사람까지 등록됐어요.'
+            :(d.line&&d.line.token)?'토큰은 있는데 받는 사람이 아직 없어요. 공식 계정에 말을 걸어 주세요.'
+            :'아직 설정 전이에요.')+
+        '</div>'+
+        '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
+      '</div>'+
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
         '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+

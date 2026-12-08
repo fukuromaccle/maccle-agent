@@ -5225,6 +5225,11 @@ function applyLocalModel(){
      toast(pick+' 로 바꿨어요');
    }).catch(()=>toast('바꾸지 못했어요'));
 }
+function lineTest(){
+  fetch('/api/line_test',{method:'POST'}).then(r=>r.json()).then(j=>{
+    toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
+  }).catch(()=>toast('확인하지 못했어요'));
+}
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
     const logins = d.logins.length ? d.logins.map(l=>
@@ -5332,6 +5337,24 @@ function loadSettings(){
               '<button class="btn primary">키 저장</button>'+
             '</form>'+
           '</div>')+
+      '<div class="card" id="line-card">'+
+        '<div class="card-h"><div class="card-t">라인 알림</div>'+
+          '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></div>'+
+        '<div class="card-m">텔레그램으로 가는 알림을 라인으로도 받습니다. '+
+          '공식 계정의 채널 액세스 토큰과 채널 시크릿을 넣고, 그 계정에 말을 걸면 받는 사람이 자동으로 등록됩니다. '+
+          '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
+        '<form method="post" action="/line_key" class="field">'+
+          '<input type="password" name="token" placeholder="채널 액세스 토큰">'+
+          '<input type="password" name="secret" placeholder="채널 시크릿">'+
+          '<button class="btn primary">저장</button>'+
+        '</form>'+
+        '<div class="card-m dim" id="line-state">'+
+          ((d.line&&d.line.ready)?'받는 사람까지 등록됐어요.'
+            :(d.line&&d.line.token)?'토큰은 있는데 받는 사람이 아직 없어요. 공식 계정에 말을 걸어 주세요.'
+            :'아직 설정 전이에요.')+
+        '</div>'+
+        '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
+      '</div>'+
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
         '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+
@@ -6818,8 +6841,15 @@ def api_settings():
     for it in secure_store.list_services():
         if it.get("service"):
             logins.append({"service": it["service"], "account": it.get("account", "")})
+    try:
+        import notify as _nf
+        _lt = bool(_nf.line_token())
+        _lu = bool(_nf.line_user_id())
+    except Exception:
+        _lt = _lu = False
     return {"keyOk": has_key(), "msgCount": len(store.read_messages(99999)),
-            "logins": logins}
+            "logins": logins,
+            "line": {"token": _lt, "user": _lu, "ready": _lt and _lu}}
 
 
 @app.post("/api/cred")
@@ -7854,6 +7884,21 @@ def api_shotmeta():
 def api_pageurl():
     r = _act("url", timeout=15)
     return {"url": r.get("url")}
+
+
+@app.post("/line_key")
+def line_key_save(token: str = Form(""), secret: str = Form("")):
+    """라인 채널 토큰·시크릿을 맥 안에 저장한다(채팅·로그에 남기지 않는다)."""
+    SECRETS.mkdir(parents=True, exist_ok=True)
+    if token.strip():
+        p = SECRETS / "line.key"
+        p.write_text(token.strip())
+        p.chmod(0o600)
+    if secret.strip():
+        p2 = SECRETS / "line_secret.key"
+        p2.write_text(secret.strip())
+        p2.chmod(0o600)
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post("/key")
