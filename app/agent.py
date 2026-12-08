@@ -2189,12 +2189,17 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     # 메일을 영영 못 찾았다(2026-12-06: 요금제 메일은 네이버에 있는데
                     # gmail 만 검색해 0건 → 같은 검색 반복). 등록된 계정을 모두 쓴다.
                     _all_svcs = []
+                    _skipped = []
                     if not svc and _act in ("list", "search", "read"):
                         try:
-                            _all_svcs = [a["service"] for a in mailclient.accounts()
-                                         if a.get("has_password")]
+                            for _a in mailclient.accounts():
+                                if _a.get("has_password"):
+                                    _all_svcs.append(_a["service"])
+                                else:
+                                    _skipped.append("%s(%s)" % (
+                                        _a.get("service"), _a.get("address")))
                         except Exception:
-                            _all_svcs = []
+                            _all_svcs, _skipped = [], []
                         svc = _all_svcs[0] if _all_svcs else ""
                     if _act == "accounts":
                         accs = mailclient.accounts()
@@ -2228,6 +2233,11 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                                % (_s, r["uid"], r["date"],
                                                   r["from"][:40], r["subject"]))
                         obs = "\n".join(_blocks) if _blocks else "메일함이 비어 있습니다."
+                        if _skipped:
+                            obs += ("\n\n[읽지 못한 메일함] " + ", ".join(_skipped)
+                                    + " — 비밀번호가 저장되어 있지 않다."
+                                    " 이 메일함의 내용은 확인하지 못했다는 사실을 답에 반드시 밝히고,"
+                                    " 앱 설정에서 비밀번호를 넣어 달라고 안내하라.")
                     elif _act == "search":
                         _q = args.get("query") or ""
                         _svcs = _all_svcs or [svc]

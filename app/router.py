@@ -67,8 +67,14 @@ READ_ONLY = (
 # 짧은 맞장구.
 _SIMPLE = re.compile(
     r"^(네|예|아니|아니요|응|웅|고마워|고맙습니다|땡큐|오케이|ok|"
-    r"좋아|좋아요|알겠어|알겠습니다|그래|맞아|맞아요|ㅇㅋ|굿|수고했어|수고|잘했어)"
+    r"좋아|좋아요|알겠어|알겠습니다|그래|맞아|맞아요|ㅇㅋ|굿|수고했어|수고|잘했어|"
+    r"됐어|됐어요|괜찮아|괜찮아요|아냐|아니에요)"
     r"[.!~]*$", re.I)
+
+# 짧은 인사·마무리. 도구도 기억도 필요 없다.
+#   2026-12-09: "아냐 와이프가 직접 찾아보겠데. 땡큐" 가 신호 0개라
+#   fallback 으로 비싼 main 에 배정됐다. 4초면 끝나는 잡담이었다.
+_CLOSER = re.compile(r"(땡큐|고마워|고맙|수고했|수고하|잘했|굿잡|ㄱㅅ)")
 
 # 순수 산수. 기호뿐 아니라 한국어 셈말도 받는다.
 #   2026-12-09 신고: "7 곱하기 8은?" 이 산수로 안 잡혀 main(3.8-flash)으로 갔다.
@@ -112,6 +118,8 @@ def signals(text, has_files=False, resume=False):
         "arith": ((bool(_ARITH.match(head)) and any(c.isdigit() for c in head))
                   or (bool(_KW_ARITH.search(head)) and any(c.isdigit() for c in head))),
         "followup": bool(_FOLLOWUP.match(head)) and len(head) <= 40,
+        "closer": bool(_CLOSER.search(head)) and len(head) <= 40,
+        "simple": bool(_SIMPLE.match(head)),
         "len": len(head),
     }
 
@@ -169,14 +177,34 @@ def decide(goal, has_files=False, engine=None, resume=False,
             return "lite", tag
         return "main", "web->main"
 
+    # ⑥-b 순수 맞장구("응", "좋아요")는 도구가 필요 없다.
+    #   local_tool 로 잡히면 느린 로컬 모델을 깨워 10초 넘게 기다린다.
+    if s["simple"]:
+        return "nano", "pure_text"
     # ⑥ 로컬 개인 도구.
     if s["local_tool"]:
         return "local", "local_tool"
 
     # ⑦ 짧은 후속 발화 — 직전 계층 상속(5분 이내, pro/main 한정).
-    if (s["followup"] and prev_tier in ("pro", "main")
+    #   짧은 말은 대개 앞 턴에 대한 반응이라, 그 턴을 감당한 계층이 그대로
+    #   받는 게 맞다. 예전엔 pro/main 만 상속해서, lite 로 답한 뒤
+    #   "원형으로" 같은 후속이 비싼 main 으로 올라갔다(2026-12-09 확인).
+    if (s["followup"] and prev_tier in ("local", "nano", "lite", "main", "pro")
             and prev_age is not None and prev_age <= 300):
         return prev_tier, "inherit:" + prev_tier
+    # 신호가 하나도 없는 아주 짧은 말(12자 이하)도 직전 계층을 잇는다.
+    #   실행·기억·웹·로컬도구 신호가 하나라도 있으면 위에서 이미 처리됐다.
+    if (s["len"] <= 12 and prev_tier in ("nano", "lite", "main", "pro")
+            and prev_age is not None and prev_age <= 300
+            and not any(s[k] for k in ("need_action", "need_memory",
+                                       "need_fresh", "has_url", "local_tool",
+                                       "arith", "has_file", "resume"))):
+        return prev_tier, "inherit:" + prev_tier
+    # 인사·마무리 잡담 — 도구 없이.
+    if s["closer"] and not any(s[k] for k in ("need_action", "need_memory",
+                                             "need_fresh", "has_url",
+                                             "local_tool", "has_file", "resume")):
+        return "nano", "pure_text"
 
     # ⑧ 순수 텍스트 — 산수·번역·주어진 글 요약. 도구 없이 답한다.
     if s["arith"]:
