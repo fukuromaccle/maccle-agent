@@ -173,6 +173,11 @@ CODE_PAGE = """<!doctype html><meta charset="utf-8">
 </div>"""
 
 
+async def _iter_bytes(b):
+    """모아 둔 본문 바이트를 스트리밍 응답으로 되돌려 준다."""
+    yield b
+
+
 @app.middleware("http")
 async def guard(request, call_next):
     ip = request.client.host if request.client else ""
@@ -194,42 +199,49 @@ async def guard(request, call_next):
             _ping_owner_once()
             return HTMLResponse(CODE_PAGE.replace("__ERR__", ""), status_code=401)
     resp = await call_next(request)
-    # 앱 껍데기(/)는 ETag 로 '안 바뀌었으면 304'만 받게 둔다.
-    # 예전엔 모든 응답에 no-store 를 걸어, 새로고침마다 295KB 를 통째로
-    # 다시 받았다(2026-12-08 신고: 새로고침·탭 복귀가 느림).
-    # 화면 내용은 어차피 /api/history 로 따로 받으므로 껍데기 캐시는 안전하다.
-    if request.url.path == "/" and request.method == "GET":
-        body = b""
+    # ★BaseHTTPMiddleware 가 돌려주는 응답에는 .body 가 없다(_StreamingResponse).
+    #   예전 코드가 resp.body 를 읽어 gzip·ETag 를 걸려 했는데 늘 None 이라
+    #   아무것도 안 걸렸다(2026-12-08 실측: 295KB 그대로).
+    #   스트리밍(SSE)이 아닐 때만 본문을 모아 압축·ETag 를 건다.
+    _ct = (resp.headers.get("content-type") or "").lower()
+    _stream = "event-stream" in _ct
+    _body = b""
+    if not _stream and getattr(resp, "status_code", 200) == 200:
         try:
-            body = getattr(resp, "body", b"") or b""
+            _body = b"".join([c async for c in resp.body_iterator])
         except Exception:
-            body = b""
-        if body:
-            etag = '"' + hashlib.sha1(body).hexdigest()[:16] + '"'
+            _body = b""
+
+    if _body:
+        # 앱 껍데기(/)는 ETag 로 '안 바뀌었으면 304'만 받게 한다.
+        # 화면 내용은 /api/history 로 따로 받으므로 껍데기 캐시는 안전하다.
+        if request.url.path == "/" and request.method == "GET":
+            etag = '"' + hashlib.sha1(_body).hexdigest()[:16] + '"'
             if request.headers.get("if-none-match") == etag:
                 return Response(status_code=304, headers={"ETag": etag,
                                                           "Cache-Control": "no-cache"})
             resp.headers["ETag"] = etag
-        resp.headers["Cache-Control"] = "no-cache"
+            resp.headers["Cache-Control"] = "no-cache"
+        else:
+            resp.headers["Cache-Control"] = "no-store"
+        # 폰에서 295KB 껍데기를 그대로 받으면 느리다. gzip 이면 60KB 안팎.
+        _ae = (request.headers.get("accept-encoding") or "").lower()
+        if ("gzip" in _ae and len(_body) >= 1024
+                and not resp.headers.get("content-encoding")):
+            try:
+                import gzip as _gzip
+                _body = _gzip.compress(_body, 6)
+                resp.headers["content-encoding"] = "gzip"
+                resp.headers["vary"] = "Accept-Encoding"
+            except Exception:
+                pass
+        resp.headers["content-length"] = str(len(_body))
+        resp.body_iterator = _iter_bytes(_body)
+    elif _stream:
+        resp.headers["Cache-Control"] = "no-store"
     else:
         resp.headers["Cache-Control"] = "no-store"
-    # 폰에서 295KB 껍데기를 그대로 받으면 느리다. gzip 으로 60KB 안팎이 된다.
-    # SSE(text/event-stream)는 압축하면 스트리밍이 막히므로 건드리지 않는다.
-    try:
-        _ct = (resp.headers.get("content-type") or "").lower()
-        _ae = (request.headers.get("accept-encoding") or "").lower()
-        _body = getattr(resp, "body", None)
-        if (getattr(resp, "status_code", 200) == 200 and "gzip" in _ae
-                and "event-stream" not in _ct and isinstance(_body, (bytes, bytearray))
-                and len(_body) >= 1024
-                and not resp.headers.get("content-encoding")):
-            import gzip as _gzip
-            resp.body = _gzip.compress(bytes(_body), 6)
-            resp.headers["content-encoding"] = "gzip"
-            resp.headers["content-length"] = str(len(resp.body))
-            resp.headers.setdefault("vary", "Accept-Encoding")
-    except Exception:
-        pass
+
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     return resp
