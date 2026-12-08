@@ -241,6 +241,23 @@ def run_job(job_path: Path):
         T0 = time.time()
 
     def emit(e):
+        # agent 가 직접 emit("done", ...) 하는 경로가 있어서, 그 이벤트에는
+        # model·elapsed 가 없다. 화면은 첫 done 에서 스트림을 닫으므로
+        # 그대로 두면 '답은 뜨는데 모델명·시간이 안 보이고 새로고침해야 나오는'
+        # 증상이 된다(2026-12-08 신고). 여기 한 곳에서 채워 준다.
+        if isinstance(e, dict) and e.get("kind") == "done":
+            try:
+                if not e.get("model"):
+                    e["model"] = model
+            except NameError:
+                pass
+            if e.get("elapsed") is None:
+                e["elapsed"] = round(max(0.0, time.time() - T0), 1)
+            if not e.get("next"):
+                try:
+                    e["next"] = agent.LAST_NEXT[0] if hasattr(agent, "LAST_NEXT") else ""
+                except Exception:
+                    pass
         # 취소 요청이 들어왔으면 다음 단계에서 멈춘다(한 번만)
         if not stopping["v"] and cancelled(job_id):
             stopping["v"] = True
@@ -471,9 +488,12 @@ def run_job(job_path: Path):
                 notify.telegram(body, chat_id=tg_chat)
         except Exception:
             pass
-    if "done" not in job_events_read(job_id):
-        emit({"kind": "done", "answer": answer, "auto": auto, "model": model,
-              "elapsed": round(max(0.0, time.time() - T0), 1)})
+    # agent 가 이미 done 을 남겼더라도, 저장된 답(nxt 포함)과 값이 다를 수 있어
+    # 마지막에 한 번 더 남긴다. 화면은 첫 done 에서 닫히므로 값은 위 emit 에서
+    # 채워진 것이 쓰인다. 여기 것은 새로고침·기록용으로 남는다.
+    emit({"kind": "done", "answer": answer, "auto": auto, "model": model,
+          "elapsed": round(max(0.0, time.time() - T0), 1),
+          "next": (agent.LAST_NEXT[0] if hasattr(agent, "LAST_NEXT") else "")})
 
     # 일이 끝났으면 에이전트가 열어 둔 크롬 탭을 닫는다.
     # (맥미니 화면에 조사하던 창이 계속 남아 있던 문제, 2026-12-08)

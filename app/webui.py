@@ -493,7 +493,10 @@ html[data-theme="dark"]{
   color-scheme:dark;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%}
+/* iOS 는 입력창에 포커스가 가면 '문서(html)'를 스크롤해서 입력창을 보여 준다.
+   body 만 overflow:hidden 이면 html 이 남아 있어 화면 전체가 위로 밀리고
+   입력창이 창 밖으로 나간다(2026-12-08 신고). html 도 잠근다. */
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}
 body{
   font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',system-ui,sans-serif;
   background:var(--bg); color:var(--ink);
@@ -779,6 +782,10 @@ header{
 
 /* ---------- composer ---------- */
 #chatview{position:relative}
+/* 키보드가 열려 iOS 가 시야(visualViewport)를 위로 스크롤하면,
+   레이아웃 기준으로 앉은 body 는 그대로라 입력창이 화면 밖으로 밀린다.
+   offsetTop 만큼 body 를 내려 시야에 다시 앉힌다. */
+body.kbopen{transform:translate3d(0,var(--vvt,0px),0)}
 #composer{
   position:relative;
   flex:0 0 auto;padding:8px 14px calc(10px + env(safe-area-inset-bottom));
@@ -2248,8 +2255,15 @@ const log=document.getElementById('log'), goalEl=document.getElementById('goal')
     const vv=window.visualViewport;
     const ae=document.activeElement;
     const typing=!!ae && (ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.isContentEditable);
-    if(typing && vv && vv.height && vh && vv.height < vh-120) vh=vv.height;
+    const kb = !!(typing && vv && vv.height && vh && vv.height < vh-120);
+    if(kb) vh=vv.height;
     if(vh>200) root.style.setProperty('--vh', Math.round(vh)+'px');
+    // 키보드가 열려 시야가 스크롤됐으면 그만큼 body 를 내린다.
+    const off = kb ? Math.max(0, Math.round(vv.offsetTop||0)) : 0;
+    root.style.setProperty('--vvt', off+'px');
+    document.body.classList.toggle('kbopen', off>0);
+    // iOS 가 문서를 밀어 올렸으면 되돌린다(입력창이 위로 튀는 원인).
+    if(kb && (window.scrollY||0)!==0) window.scrollTo(0,0);
   };
   // '캐시 지우고 새로고침'이 붙인 ?fresh= 표식은 한 번 쓰고 지운다(주소를 깨끗하게)
   try{
@@ -2454,6 +2468,7 @@ function scrollDown(force){ if(force||nearBottom()) jumpScroll(log.scrollHeight)
    그때는 메모리에 있던 위치가 사라지므로 localStorage 에 남겨 둔다. */
 const LOGTOP_KEY='maccle.logtop';
 let logTopSaveT=0;
+let lastScrollTs=0;
 function saveLogTop(force){
   if(!log) return;
   const now=Date.now();
@@ -2478,6 +2493,20 @@ function readLogTop(){
     return v;
   }catch(e){ return null; }
 }
+/* ★돌아왔을 때 '쭉 올라간 옛 대화'가 보이던 문제(2026-12-08 신고).
+   저장해 둔 자리를 무조건 믿으면, 오래전에 위로 올려 읽던 위치나
+   메시지 수가 달라진 시점의 fromBottom 이 엉뚱한 곳에 앉힌다.
+   복원은 '최근 3분 안에, 일부러 올려 읽던 자리'일 때만 한다.
+   그 밖에는 늘 마지막 대화(바닥)로 간다. */
+const RESTORE_MAX_AGE = 3*60*1000;
+function restorableTop(){
+  const v=readLogTop();
+  if(!v) return null;
+  if(v.bottom) return null;                       // 바닥을 보고 있었다 → 바닥으로
+  if(v.atTop) return null;                        // 맨 위였다 → 굳이 옛 자리로
+  if(Date.now()-(v.ts||0) > RESTORE_MAX_AGE) return null;
+  return v;
+}
 
 /* ★저장한 자리로 되돌린다.
    한 번만 옮기면 안 된다. 새로 뜬 페이지는 대화를 다 그리기 전이라 높이가 작고,
@@ -2501,15 +2530,11 @@ function applyLogTop(v){
 function lostPosition(){
   if(!log) return null;
   if(log.scrollTop>4) return null;
-  const v=readLogTop();
-  if(!v) return null;
-  if(v.atTop) return null;
-  if(Date.now()-(v.ts||0) > 10*60*1000) return null;
-  return v;
+  return restorableTop();
 }
 function restoreLogTop(ms){
-  const v=readLogTop();
-  if(!v) return;
+  const v=restorableTop();
+  if(!v){ scrollDown(true); return; }
   const until=Date.now()+(ms||2600);
   if(logRestoreTimer){ clearInterval(logRestoreTimer); logRestoreTimer=null; }
   const step=()=>{
@@ -2944,7 +2969,7 @@ function renderHistory(items){
   /* ★0 으로 리셋된 상태(scrollTop 0)를 '맨 위에서 읽는 중'으로 착각하면 안 된다.
      저장해 둔 값이 있으면 그것이 진실이다. */
   const lost = fresh ? null : lostPosition();
-  const remembered = fresh ? readLogTop() : lost;
+  const remembered = fresh ? restorableTop() : lost;
   const keepTop = log.scrollTop;
   const keepStill = remembered ? false : !nearBottom();
   /* ★처음에는 최근 메시지만 그린다.
@@ -3885,7 +3910,20 @@ sendBtn.onclick=()=>send();
 goalEl.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();} });
 goalEl.addEventListener('input',()=>{goalEl.style.height='auto';
   goalEl.style.height=Math.min(goalEl.scrollHeight,132)+'px';});
-goalEl.addEventListener('focus',()=>{setTimeout(()=>scrollDown(true),320);});
+goalEl.addEventListener('focus',()=>{
+  // 키보드가 올라오는 동안 iOS 가 문서를 스크롤한다. 몇 차례 되돌린다.
+  [0,80,200,380,600].forEach(ms=>setTimeout(()=>{
+    if((window.scrollY||0)!==0) window.scrollTo(0,0);
+    window.dispatchEvent(new Event('resize'));
+  },ms));
+  setTimeout(()=>scrollDown(true),320);
+});
+goalEl.addEventListener('blur',()=>{
+  setTimeout(()=>{
+    document.body.classList.remove('kbopen');
+    document.documentElement.style.setProperty('--vvt','0px');
+  },120);
+});
 // 모바일에서 키보드가 올라오면 화면이 줄어든다 — 그때 마지막 대화를 유지
 if(window.visualViewport){
   window.visualViewport.addEventListener('resize',()=>{setTimeout(()=>scrollDown(),200);});
@@ -5815,6 +5853,7 @@ if(document.getElementById('jumpbottom')){
 /* 스크롤할 때마다 읽던 자리를 남긴다(앱을 다녀와도 그 자리로) */
 if(log){
   log.addEventListener('scroll',()=>{
+    lastScrollTs=Date.now();
     saveLogTop(false); syncJumpBtn();
     // 맨 위에 닿으면 예전 대화를 한 묶음 더 붙인다
     if(log.scrollTop<90 && HIST_TOP && HIST_TOP.isConnected && !HIST_LOADING) loadOlder();
@@ -5826,7 +5865,8 @@ window.addEventListener('beforeunload',()=>saveLogTop(true));
 window.addEventListener('pageshow',()=>{
   if(curTab!=='chat') return;
   if(chatview.style.display==='none') return;
-  restoreLogTop(2600);
+  // 돌아오면 마지막 대화가 먼저다. 일부러 올려 읽던 자리만 복원한다.
+  restoreLogTop(1200);
 });
 
 /* 화면을 떠날 때 위치를 남기고, 돌아오면 그 자리로 되돌린다. */
@@ -5842,7 +5882,8 @@ document.addEventListener('visibilitychange',()=>{
   const was=resumeTop; resumeTop=null;
   const restore=()=>{
     if(chatview.style.display==='none') return;
-    if(was.bottom) jumpScroll(log.scrollHeight);
+    // 바닥을 보고 있었다면 바닥으로. 위에서 읽던 중이었고 그게 방금이면 그 자리로.
+    if(was.bottom || (Date.now()-lastScrollTs) > RESTORE_MAX_AGE) jumpScroll(log.scrollHeight);
     else jumpScroll(was.top);
   };
   requestAnimationFrame(()=>{ restore(); requestAnimationFrame(restore); });
