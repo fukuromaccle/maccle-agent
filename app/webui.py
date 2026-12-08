@@ -5291,7 +5291,7 @@ function lineTest(){
     toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
   }).catch(()=>toast('확인하지 못했어요'));
 }
-let UPD=null;
+let UPD=null, UPD_POLL=null;
 function updateCheck(force){
   const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
   if(force&&body){ body.textContent='GitHub 에 물어보는 중…'; if(tag){tag.textContent='확인 중…';tag.className='tag';} }
@@ -5333,6 +5333,18 @@ function renderUpdate(u){
   /* 같은 커밋이면 '설치된 시각'은 부가 정보로만 조용히 덧붙인다. */
   const depNote=(same&&depWhen&&depWhen!==(instWhen||latWhen))
     ? '<div class="upd-dep">이 맥에는 '+esc(depWhen)+' 에 들어왔어요.</div>' : '';
+  if(u.deploying){
+    /* 배포가 도는 동안엔 설치본이 아직 옛 커밋이라 '업데이트 있음'이 뜬다.
+       그걸 새 버전이 있다고 오해하지 않게 '업데이트 중'으로 알린다. */
+    tag.textContent='업데이트 중'; tag.className='tag';
+    body.innerHTML=rows+
+      '<div class="upd-note">지금 새 버전을 넣고 있어요. 1~3분쯤 걸리고, 끝나면 자동으로 바뀝니다.</div>';
+    btn.disabled=true; btn.textContent='업데이트 중…';
+    /* 배포가 끝나면 카드가 스스로 최신으로 바뀌게 한다.
+       사용자가 '다시 확인'을 눌러야만 바뀌면, 끝난 줄 모르고 기다린다. */
+    if(!UPD_POLL) UPD_POLL=setTimeout(()=>{UPD_POLL=null; updateCheck(true);}, 5000);
+    return;
+  }
   if(u.state==='current'){
     tag.textContent='최신'; tag.className='tag on';
     body.innerHTML=rows+'<div class="upd-note">최신입니다.</div>'+depNote;
@@ -7010,6 +7022,21 @@ def warm_model(model):
 _UPDATE_CACHE = {"at": 0.0, "val": None}
 
 
+def _deploying_now():
+    """지금 배포가 도는 중인가. 락 파일과 status.json 의 phase 로 본다.
+
+    캐시하지 않는다 — 배포는 1~3분이면 끝나는데, 캐시에 굳으면
+    끝난 뒤에도 '업데이트 중'으로 남아 사용자를 헷갈리게 한다.
+    """
+    try:
+        if (AGENT / "deploy" / "deploy.lock").exists():
+            return True
+        st = json.loads((AGENT / "deploy" / "status.json").read_text())
+        return str(st.get("phase") or "") not in ("done", "failed", "")
+    except Exception:
+        return False
+
+
 def _update_state(force=False):
     """지금 설치된 커밋과 GitHub 최신 커밋을 비교한다.
 
@@ -7027,7 +7054,12 @@ def _update_state(force=False):
         stamp_m = 0.0
     if (not force and _UPDATE_CACHE["val"] and now - _UPDATE_CACHE["at"] < 600
             and _UPDATE_CACHE.get("stamp") == stamp_m):
-        return _UPDATE_CACHE["val"]
+        # 배포 진행 여부는 10분 캐시에 담으면 안 된다. 배포는 1~3분이면
+        # 끝나는데, 캐시에 굳으면 끝난 뒤에도 '업데이트 중'으로 남는다.
+        v = dict(_UPDATE_CACHE["val"])
+        v["deploying"] = _deploying_now()
+        v["can_update"] = bool(v.get("state") == "behind" and not v["deploying"])
+        return v
     script = ROOT / "scripts" / "update_check.sh"
     val = {"ok": False, "state": "unknown", "installed": "", "latest": "",
            "message": "", "at": ""}
@@ -7057,7 +7089,13 @@ def _update_state(force=False):
         val["deployed_at"] = str(vd.get("at") or "")
     except Exception:
         val["deployed_at"] = ""
-    val["can_update"] = script.exists() and val.get("state") == "behind"
+    # 배포가 도는 중인지 — 그 사이엔 '설치본'이 아직 옛 커밋이라
+    # '업데이트 있음'이 정상적으로 보인다. 사용자는 자기가 최신인데 왜?
+    # 라고 느끼므로(2026-12-08 지적), 카드가 '지금 업데이트 중'이라고
+    # 말할 수 있게 상태를 함께 내려보낸다.
+    val["deploying"] = _deploying_now()
+    val["can_update"] = (script.exists() and val.get("state") == "behind"
+                         and not val["deploying"])
     _UPDATE_CACHE.update({"at": now, "val": val, "stamp": stamp_m})
     return val
 
