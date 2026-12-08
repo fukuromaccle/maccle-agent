@@ -1989,7 +1989,9 @@ html[data-tabpos="bottom"] body{padding-right:0}
 .tok-row{border-bottom:1px solid var(--line-soft)}
 .tok-row:last-child{border-bottom:none}
 .tok-k{font-size:12.5px;color:var(--ink-3)}
-.tok-v{font-size:13px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tok-v{font-size:13px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tok-v.tok-w{color:var(--ink-2)}
 .tok-w{color:var(--ink-3);padding-right:0}
 .tok-head .tok-v{font-size:11.5px;font-weight:700;color:var(--ink-3)}
 .tok-cost .tok-v{font-weight:700}
@@ -2147,6 +2149,18 @@ html[data-skin="pickle"] .card .btn.ghost{
   padding:7px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;
 }
 .seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
+/* 모델별 내역 */
+.tok-models{margin-top:14px;padding-top:12px;border-top:1px solid var(--line-soft)}
+.tok-mtitle{font-size:12px;font-weight:800;color:var(--ink-2);margin-bottom:7px}
+.tok-mhead,.tok-mrow{display:grid;grid-template-columns:1fr 44px 62px 62px;gap:4px;align-items:baseline}
+.tok-mhead{font-size:11px;color:var(--ink-3);padding-bottom:4px}
+.tok-mhead span:not(:first-child),.tok-mnum{text-align:right}
+.tok-mrow{padding:7px 0;border-top:1px solid var(--line-soft)}
+.tok-mname{display:flex;flex-direction:column;gap:1px;min-width:0}
+.tok-mname b{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tok-mprice{font-style:normal;font-size:10.5px;color:var(--ink-3)}
+.tok-mnum{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.tok-mnote{margin-top:8px;font-size:10.5px;line-height:1.5;color:var(--ink-3)}
 .tierrow{padding:10px 0}
 .tierrow+.tierrow{border-top:1px solid var(--line-soft)}
 .tierhead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
@@ -2158,6 +2172,12 @@ html[data-skin="pickle"] .card .btn.ghost{
   font-family:inherit;font-size:13px;
 }
 .tiernow{font-size:11.5px;color:var(--ink-3);margin-top:5px}
+.tiernow b{color:var(--ink-2);font-weight:600}
+.tierprice{
+  display:inline-block;margin-left:5px;padding:1px 6px;border-radius:6px;
+  background:var(--surface-2);color:var(--ink-3);font-size:10.5px;
+  font-variant-numeric:tabular-nums;
+}
 .setsec{display:flex;align-items:baseline;gap:8px;margin:22px 2px 9px}
 .setsec:first-of-type{margin-top:6px}
 .setsec-t{font-size:12.5px;font-weight:800;color:var(--ink);letter-spacing:.02em}
@@ -5506,6 +5526,14 @@ function loadTiers(){
     // 고르는 칸에 넣을 모델 후보: API 목록 + 로컬 목록 + 지금 값
     const apiNames = (d.api||[]).map(m=>m.name);
     const localNames = (d.local||[]).map(m=>m.name);
+    const prices = d.prices || {};
+    const priceOf = (n)=>{
+      const p = prices[n];
+      if(!p) return '';
+      if(!p.in && !p.out) return '무료';
+      return '$'+p.in+' / $'+p.out;
+    };
+    const optLabel = (n)=> n + (priceOf(n) ? '  ('+priceOf(n)+')' : '');
     let html = '';
     order.forEach(k=>{
       const lab = TIER_LABEL[k] || [k, ''];
@@ -5513,14 +5541,15 @@ function loadTiers(){
       const list = k==='local' ? localNames : apiNames;
       const names = Array.from(new Set([cur.now, cur.default].filter(Boolean).concat(list)));
       const opts = names.map(n=>'<option value="'+esc(n)+'"'+
-        (n===(cur.set||cur.now)?' selected':'')+'>'+esc(n)+'</option>').join('');
+        (n===(cur.set||cur.now)?' selected':'')+'>'+esc(optLabel(n))+'</option>').join('');
       html += '<div class="tierrow">'+
         '<div class="tierhead"><b>'+esc(lab[0])+'</b>'+
           '<span class="tierhint">'+esc(lab[1])+'</span></div>'+
         '<select class="tiersel" data-tier="'+k+'">'+
-          '<option value=""'+(cur.set?'':' selected')+'>기본값 따름 ('+esc(cur.default||cur.now||'')+')</option>'+
+          '<option value=""'+(cur.set?'':' selected')+'>기본값 따름 ('+esc(optLabel(cur.default||cur.now||''))+')</option>'+
           opts+'</select>'+
-        '<div class="tiernow">지금: '+esc(cur.now||'-')+'</div>'+
+        '<div class="tiernow">지금: <b>'+esc(cur.now||'-')+'</b>'+
+          (priceOf(cur.now)?' <span class="tierprice">'+esc(priceOf(cur.now))+' / 1M</span>':'')+'</div>'+
       '</div>';
     });
     html += '<div class="btn-row"><button class="btn primary" style="margin-top:10px;width:auto" onclick="saveTiers()">계층 모델 저장</button></div>';
@@ -5936,6 +5965,31 @@ function fmtTok(n){ n=n||0;
   if(n>=1000) return (n/1000).toFixed(n>=10000?0:1)+'k';
   return String(n);
 }
+// 모델별 내역 — 어느 모델이 얼마나 쓰였고 얼마 나갔는지.
+// 단가(in/out, 1M 토큰당)를 같이 보여 줘야 '왜 이 모델이 비싼지'가 읽힌다.
+function modelTable(rows){
+  if(!rows || !rows.length) return '';
+  const price = (r)=>{
+    if(r.in_price==null && r.out_price==null) return '—';
+    if(!r.in_price && !r.out_price) return '무료';
+    return '$'+r.in_price+' / $'+r.out_price;
+  };
+  let h = '<div class="tok-models"><div class="tok-mtitle">모델별</div>'+
+    '<div class="tok-mhead"><span>모델</span><span>호출</span><span>토큰</span><span>비용</span></div>';
+  rows.forEach(r=>{
+    const tok = fmtTok((r.prompt||0)+(r.out||0)+(r.thoughts||0));
+    h += '<div class="tok-mrow">'+
+      '<span class="tok-mname"><b>'+esc(r.model)+'</b>'+
+        '<i class="tok-mprice">'+esc(price(r))+'</i></span>'+
+      '<span class="tok-mnum">'+fmtTok(r.calls)+'</span>'+
+      '<span class="tok-mnum">'+tok+'</span>'+
+      '<span class="tok-mnum">$'+(r.cost_usd||0).toFixed(4)+'</span>'+
+    '</div>';
+  });
+  h += '<div class="tok-mnote">단가는 1M 토큰당 입력 / 출력(USD). 출력에는 생각 토큰도 포함됩니다.</div></div>';
+  return h;
+}
+
 function loadTokenStats(){
   const body=document.getElementById('tok-body');
   const cnt=document.getElementById('tok-count');
@@ -5956,7 +6010,8 @@ function loadTokenStats(){
       row('출력 토큰', fmtTok(t.out), fmtTok(w.out))+
       '<div class="tok-row tok-cost"><span class="tok-k">추정 비용</span>'+
         '<span class="tok-v">$'+(t.cost_usd||0).toFixed(4)+'</span>'+
-        '<span class="tok-v tok-w">$'+(w.cost_usd||0).toFixed(4)+'</span></div>';
+        '<span class="tok-v tok-w">$'+(w.cost_usd||0).toFixed(4)+'</span></div>'+
+      modelTable(t.models||[]);
   }).catch(()=>{ if(body) body.innerHTML='<div class="empty" style="padding:14px 0">불러오지 못했어요.</div>'; });
 }
 
@@ -7066,7 +7121,20 @@ def api_token_stats():
     def empty():
         return {"calls": 0, "api_calls": 0, "local_calls": 0,
                 "prompt": 0, "cached": 0, "out": 0, "cost_usd": 0.0,
-                "api_prompt": 0, "api_cached": 0}
+                "api_prompt": 0, "api_cached": 0,
+                # 모델별 내역. {모델명: {calls, prompt, cached, out, thoughts, cost_usd}}
+                "by_model": {}}
+
+    def bump_model(bucket, name, prompt, cached, out, thoughts, cost):
+        m = bucket["by_model"].setdefault(name, {
+            "calls": 0, "prompt": 0, "cached": 0, "out": 0,
+            "thoughts": 0, "cost_usd": 0.0})
+        m["calls"] += 1
+        m["prompt"] += prompt
+        m["cached"] += cached
+        m["out"] += out
+        m["thoughts"] += thoughts
+        m["cost_usd"] += cost
 
     today, week = empty(), empty()
     try:
@@ -7083,7 +7151,9 @@ def api_token_stats():
                 prompt = d.get("prompt") or 0
                 cached = d.get("cached") or 0
                 out = d.get("out") or 0
+                thoughts = d.get("thoughts") or 0
                 cost = d.get("cost_usd") or 0.0
+                name = d.get("model") or ("로컬" if local else "?")
                 for bucket, ok in ((today, ts >= day0), (week, True)):
                     if not ok:
                         continue
@@ -7092,6 +7162,7 @@ def api_token_stats():
                     bucket["cached"] += cached
                     bucket["out"] += out
                     bucket["cost_usd"] += cost
+                    bump_model(bucket, name, prompt, cached, out, thoughts, cost)
                     if local:
                         bucket["local_calls"] += 1
                     else:
@@ -7106,6 +7177,28 @@ def api_token_stats():
         ac = b.pop("api_cached")
         b["cache_hit_rate"] = round(ac / ap, 4) if ap else None
         b["cost_usd"] = round(b["cost_usd"], 5)
+        # 모델별: 비용 큰 순으로. 각 모델의 단가(1M당)도 함께 준다.
+        rows = []
+        for name, m in (b.pop("by_model", {}) or {}).items():
+            pr = telemetry.PRICE.get(name)
+            if pr is None:
+                for k in sorted(telemetry.PRICE, key=len, reverse=True):
+                    if name.startswith(k):
+                        pr = telemetry.PRICE[k]
+                        break
+            rows.append({
+                "model": name,
+                "calls": m["calls"],
+                "prompt": m["prompt"],
+                "cached": m["cached"],
+                "out": m["out"],
+                "thoughts": m["thoughts"],
+                "cost_usd": round(m["cost_usd"], 6),
+                "in_price": (pr or {}).get("in"),
+                "out_price": (pr or {}).get("out"),
+            })
+        rows.sort(key=lambda r: (-r["cost_usd"], -r["calls"]))
+        b["models"] = rows
         return b
 
     return JSONResponse({"today": finish(today), "week": finish(week),
@@ -7149,12 +7242,21 @@ def read_engine():
 
 def save_engine(mode, model, api_model=None):
     ENGINE.parent.mkdir(parents=True, exist_ok=True)
-    cur = read_engine()
-    ENGINE.write_text(json.dumps(
-        {"mode": mode,
-         "model": model,
-         "apiModel": api_model if api_model is not None else cur["apiModel"]},
-        ensure_ascii=False))
+    # 기존 파일을 통째로 읽어 나머지 키(tiers 등)를 보존한다.
+    # 예전엔 mode/model/apiModel 만 새로 써서, 두뇌를 바꾸면 계층별 모델
+    # 설정이 조용히 사라졌다(2026-12-09 발견).
+    try:
+        cur = json.loads(ENGINE.read_text())
+        if not isinstance(cur, dict):
+            cur = {}
+    except Exception:
+        cur = {}
+    cur["mode"] = mode
+    cur["model"] = model
+    if api_model is not None:
+        cur["apiModel"] = api_model
+    cur.setdefault("apiModel", DEFAULT_MODEL)
+    ENGINE.write_text(json.dumps(cur, ensure_ascii=False))
 
 
 def _save_api_model(name):
@@ -7271,8 +7373,13 @@ def api_engine():
                 cur = ""
         tiers[_t] = {"now": cur, "set": tiers_now.get(_t) or "",
                      "default": config.TIER_DEFAULTS.get(_t, "")}
+    # 모델별 단가(1M 토큰당) — 드롭다운 옆에 띄운다.
+    import telemetry as _tel
+    prices = {}
+    for name, pr in _tel.PRICE.items():
+        prices[name] = {"in": pr.get("in"), "out": pr.get("out")}
     return {"engine": eng, "local": models, "api": apis,
-            "ollamaOk": bool(models), "tiers": tiers,
+            "ollamaOk": bool(models), "tiers": tiers, "prices": prices,
             "tierOrder": ["local", "nano", "lite", "main", "pro"]}
 
 

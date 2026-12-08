@@ -1502,7 +1502,9 @@ html[data-tabpos="bottom"] body{padding-right:0}
 .tok-row{border-bottom:1px solid var(--line-soft)}
 .tok-row:last-child{border-bottom:none}
 .tok-k{font-size:12.5px;color:var(--ink-3)}
-.tok-v{font-size:13px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tok-v{font-size:13px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tok-v.tok-w{color:var(--ink-2)}
 .tok-w{color:var(--ink-3);padding-right:0}
 .tok-head .tok-v{font-size:11.5px;font-weight:700;color:var(--ink-3)}
 .tok-cost .tok-v{font-weight:700}
@@ -1660,6 +1662,18 @@ html[data-skin="pickle"] .card .btn.ghost{
   padding:7px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;
 }
 .seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
+/* 모델별 내역 */
+.tok-models{margin-top:14px;padding-top:12px;border-top:1px solid var(--line-soft)}
+.tok-mtitle{font-size:12px;font-weight:800;color:var(--ink-2);margin-bottom:7px}
+.tok-mhead,.tok-mrow{display:grid;grid-template-columns:1fr 44px 62px 62px;gap:4px;align-items:baseline}
+.tok-mhead{font-size:11px;color:var(--ink-3);padding-bottom:4px}
+.tok-mhead span:not(:first-child),.tok-mnum{text-align:right}
+.tok-mrow{padding:7px 0;border-top:1px solid var(--line-soft)}
+.tok-mname{display:flex;flex-direction:column;gap:1px;min-width:0}
+.tok-mname b{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tok-mprice{font-style:normal;font-size:10.5px;color:var(--ink-3)}
+.tok-mnum{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.tok-mnote{margin-top:8px;font-size:10.5px;line-height:1.5;color:var(--ink-3)}
 .tierrow{padding:10px 0}
 .tierrow+.tierrow{border-top:1px solid var(--line-soft)}
 .tierhead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
@@ -1671,6 +1685,12 @@ html[data-skin="pickle"] .card .btn.ghost{
   font-family:inherit;font-size:13px;
 }
 .tiernow{font-size:11.5px;color:var(--ink-3);margin-top:5px}
+.tiernow b{color:var(--ink-2);font-weight:600}
+.tierprice{
+  display:inline-block;margin-left:5px;padding:1px 6px;border-radius:6px;
+  background:var(--surface-2);color:var(--ink-3);font-size:10.5px;
+  font-variant-numeric:tabular-nums;
+}
 .setsec{display:flex;align-items:baseline;gap:8px;margin:22px 2px 9px}
 .setsec:first-of-type{margin-top:6px}
 .setsec-t{font-size:12.5px;font-weight:800;color:var(--ink);letter-spacing:.02em}
@@ -5019,6 +5039,14 @@ function loadTiers(){
     // 고르는 칸에 넣을 모델 후보: API 목록 + 로컬 목록 + 지금 값
     const apiNames = (d.api||[]).map(m=>m.name);
     const localNames = (d.local||[]).map(m=>m.name);
+    const prices = d.prices || {};
+    const priceOf = (n)=>{
+      const p = prices[n];
+      if(!p) return '';
+      if(!p.in && !p.out) return '무료';
+      return '$'+p.in+' / $'+p.out;
+    };
+    const optLabel = (n)=> n + (priceOf(n) ? '  ('+priceOf(n)+')' : '');
     let html = '';
     order.forEach(k=>{
       const lab = TIER_LABEL[k] || [k, ''];
@@ -5026,14 +5054,15 @@ function loadTiers(){
       const list = k==='local' ? localNames : apiNames;
       const names = Array.from(new Set([cur.now, cur.default].filter(Boolean).concat(list)));
       const opts = names.map(n=>'<option value="'+esc(n)+'"'+
-        (n===(cur.set||cur.now)?' selected':'')+'>'+esc(n)+'</option>').join('');
+        (n===(cur.set||cur.now)?' selected':'')+'>'+esc(optLabel(n))+'</option>').join('');
       html += '<div class="tierrow">'+
         '<div class="tierhead"><b>'+esc(lab[0])+'</b>'+
           '<span class="tierhint">'+esc(lab[1])+'</span></div>'+
         '<select class="tiersel" data-tier="'+k+'">'+
-          '<option value=""'+(cur.set?'':' selected')+'>기본값 따름 ('+esc(cur.default||cur.now||'')+')</option>'+
+          '<option value=""'+(cur.set?'':' selected')+'>기본값 따름 ('+esc(optLabel(cur.default||cur.now||''))+')</option>'+
           opts+'</select>'+
-        '<div class="tiernow">지금: '+esc(cur.now||'-')+'</div>'+
+        '<div class="tiernow">지금: <b>'+esc(cur.now||'-')+'</b>'+
+          (priceOf(cur.now)?' <span class="tierprice">'+esc(priceOf(cur.now))+' / 1M</span>':'')+'</div>'+
       '</div>';
     });
     html += '<div class="btn-row"><button class="btn primary" style="margin-top:10px;width:auto" onclick="saveTiers()">계층 모델 저장</button></div>';
@@ -5449,6 +5478,31 @@ function fmtTok(n){ n=n||0;
   if(n>=1000) return (n/1000).toFixed(n>=10000?0:1)+'k';
   return String(n);
 }
+// 모델별 내역 — 어느 모델이 얼마나 쓰였고 얼마 나갔는지.
+// 단가(in/out, 1M 토큰당)를 같이 보여 줘야 '왜 이 모델이 비싼지'가 읽힌다.
+function modelTable(rows){
+  if(!rows || !rows.length) return '';
+  const price = (r)=>{
+    if(r.in_price==null && r.out_price==null) return '—';
+    if(!r.in_price && !r.out_price) return '무료';
+    return '$'+r.in_price+' / $'+r.out_price;
+  };
+  let h = '<div class="tok-models"><div class="tok-mtitle">모델별</div>'+
+    '<div class="tok-mhead"><span>모델</span><span>호출</span><span>토큰</span><span>비용</span></div>';
+  rows.forEach(r=>{
+    const tok = fmtTok((r.prompt||0)+(r.out||0)+(r.thoughts||0));
+    h += '<div class="tok-mrow">'+
+      '<span class="tok-mname"><b>'+esc(r.model)+'</b>'+
+        '<i class="tok-mprice">'+esc(price(r))+'</i></span>'+
+      '<span class="tok-mnum">'+fmtTok(r.calls)+'</span>'+
+      '<span class="tok-mnum">'+tok+'</span>'+
+      '<span class="tok-mnum">$'+(r.cost_usd||0).toFixed(4)+'</span>'+
+    '</div>';
+  });
+  h += '<div class="tok-mnote">단가는 1M 토큰당 입력 / 출력(USD). 출력에는 생각 토큰도 포함됩니다.</div></div>';
+  return h;
+}
+
 function loadTokenStats(){
   const body=document.getElementById('tok-body');
   const cnt=document.getElementById('tok-count');
@@ -5469,7 +5523,8 @@ function loadTokenStats(){
       row('출력 토큰', fmtTok(t.out), fmtTok(w.out))+
       '<div class="tok-row tok-cost"><span class="tok-k">추정 비용</span>'+
         '<span class="tok-v">$'+(t.cost_usd||0).toFixed(4)+'</span>'+
-        '<span class="tok-v tok-w">$'+(w.cost_usd||0).toFixed(4)+'</span></div>';
+        '<span class="tok-v tok-w">$'+(w.cost_usd||0).toFixed(4)+'</span></div>'+
+      modelTable(t.models||[]);
   }).catch(()=>{ if(body) body.innerHTML='<div class="empty" style="padding:14px 0">불러오지 못했어요.</div>'; });
 }
 
