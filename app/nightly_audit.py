@@ -63,19 +63,54 @@ def load_msgs(hours=24):
     return out
 
 
+def _fp(text):
+    """같은 문제를 매일 다시 보고하지 않기 위한 지문."""
+    import hashlib
+    norm = re.sub(r"\s+", " ", text or "").strip()[:120]
+    return hashlib.md5(norm.encode("utf-8", "ignore")).hexdigest()[:12]
+
+
+def _audit_seen(days=7):
+    """지난 감사에서 이미 보고한 문제 지문 모음."""
+    seen = set()
+    try:
+        for f in sorted(AUDIT.glob("*.md"))[-days:]:
+            if f.name == datetime.date.today().isoformat() + ".md":
+                continue
+            for line in f.read_text(errors="ignore").splitlines():
+                mm = re.search(r"`(.+?)`?\s*$", line)
+                if line.startswith("- [") and "`" in line:
+                    body = line.split("`", 1)[1].rstrip("`").strip()
+                    seen.add(_fp(body))
+    except Exception:
+        pass
+    return seen
+
+
 def audit_chat(msgs):
     """사용자가 실제로 본 문제를 찾는다."""
     hits = []
+    seen = _audit_seen()
     for m in msgs:
         if m.get("role") != "assistant":
             continue
-        text = m.get("text") or ""
+        # 아침 보고·감사 요약은 '내가 쓴 보고'다. 이걸 다시 문제로 세면
+        # 매일 자기 보고를 인용한 똑같은 감사가 나간다(2026-12-09 신고).
+        org = m.get("origin") or ""
+        if org in ("아침 보고", "예약"):
+            continue
+        text = (m.get("text") or "").strip()
+        if text.startswith("# 맥클 야간 감사") or text.startswith("좋은 아침이에요"):
+            continue
         for pat, why in BAD_PATTERNS:
             if re.search(pat, text, re.I):
+                snip = text[:160].replace("\n", " ")
+                if _fp(snip) in seen:
+                    continue
                 hits.append({
                     "when": time.strftime("%m-%d %H:%M", time.localtime(m.get("ts", 0))),
                     "why": why,
-                    "snippet": text[:160].replace("\n", " "),
+                    "snippet": snip,
                 })
                 break
     # 빈 답
@@ -217,7 +252,7 @@ def main():
     growth = audit_growth()
 
     lines = [f"# 맥클 야간 감사 {datetime.datetime.now():%Y-%m-%d %H:%M}", ""]
-    lines.append(f"## A. 사용자가 본 문제 ({len(hits)}건)")
+    lines.append(f"## A. 사용자가 본 문제 ({len(hits)}건, 지난 감사에서 이미 보고한 건 제외)")
     if hits:
         for h in hits[:15]:
             lines.append(f"- [{h['when']}] {h['why']} — `{h['snippet']}`")

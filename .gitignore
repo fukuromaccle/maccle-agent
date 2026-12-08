@@ -2,3 +2,7 @@
 app/__pycache__/
 *.pyc
 .DS_Store
+
+# 아침 보고 원문(개인 데이터)
+morning.md
+morning_report.py.bak-*
