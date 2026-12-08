@@ -6934,7 +6934,14 @@ def _update_state(force=False):
     import subprocess
     import time as _t
     now = _t.time()
-    if not force and _UPDATE_CACHE["val"] and now - _UPDATE_CACHE["at"] < 600:
+    # 설치 커밋 파일이 바뀌면(업데이트가 다른 프로세스에서 끝났을 때) 캐시를 버린다.
+    stampf = AGENT / "state" / "installed_commit"
+    try:
+        stamp_m = stampf.stat().st_mtime
+    except Exception:
+        stamp_m = 0.0
+    if (not force and _UPDATE_CACHE["val"] and now - _UPDATE_CACHE["at"] < 600
+            and _UPDATE_CACHE.get("stamp") == stamp_m):
         return _UPDATE_CACHE["val"]
     script = ROOT / "scripts" / "update_check.sh"
     val = {"ok": False, "state": "unknown", "installed": "", "latest": "",
@@ -6949,7 +6956,7 @@ def _update_state(force=False):
         except Exception as e:
             val["reason"] = "%s: %s" % (type(e).__name__, str(e)[:80])
     val["can_update"] = script.exists() and val.get("state") == "behind"
-    _UPDATE_CACHE.update({"at": now, "val": val})
+    _UPDATE_CACHE.update({"at": now, "val": val, "stamp": stamp_m})
     return val
 
 
