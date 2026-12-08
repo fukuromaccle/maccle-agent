@@ -504,6 +504,10 @@ PAGE = r"""<!doctype html>
   --line:#e6e2db; --line-soft:#efebe5;
   --ink:#171614; --ink-2:#5b5650; --ink-3:#665f57;
   --accent:#171614; --accent-ink:#fff;
+  /* 강조 — 채도를 낮춘다. 답변에 색이 많으면 어디가 중요한지 안 보인다
+     (2026-12-08 지적). 굵은 글씨에만 옅게 입힌다. */
+  --hi:#3f5b78; --hi-bg:rgba(63,91,120,.075);
+  --link:#41648c;
   --ok:#2c7a58; --ok-bg:#e8f4ee;
   --warn:#a9641b; --warn-bg:#fdf2e2;
   --danger:#bf3b2e; --danger-bg:#fdeceb;
@@ -628,7 +632,14 @@ header{
 }
 .me .bub{background:var(--accent);color:var(--accent-ink);border-bottom-right-radius:6px}
 .ai .bub{background:var(--surface);border:1px solid var(--line-soft);border-bottom-left-radius:6px}
-.ai .bub b{font-weight:700}
+/* 굵은 글씨 = 사용자가 '중요하다'고 표시한 것. 색을 진하게 쓰지 않고
+   저채도 잉크색 + 아주 옅은 바탕으로만 집어 준다. */
+.ai .bub b{
+  font-weight:700;color:var(--hi);
+  background:var(--hi-bg);border-radius:5px;
+  padding:0 3px;margin:0 -1px;
+  box-decoration-break:clone;-webkit-box-decoration-break:clone;
+}
 .bub .mdl{margin:9px 0;padding-left:20px}
 /* 문단 사이를 띄운다. 빽빽하면 눈이 어디를 읽는지 놓친다. */
 .bub p{margin:0 0 10px}
@@ -908,16 +919,27 @@ textarea::placeholder{color:var(--ink-3)}
 .idea-t{font-size:16px;font-weight:700;letter-spacing:-.02em;line-height:1.35}
 .idea-b{margin-top:7px;font-size:13.5px;line-height:1.62;color:var(--ink-2)}
 .idea-row{display:flex;gap:8px;margin-top:13px;align-items:center}
-/* 리스트형: 왼쪽 글, 오른쪽 '시작' 버튼 한 줄 */
-.idea.li{display:flex;align-items:flex-start;gap:12px;padding:14px}
-.idea.li .idea-main{flex:1;min-width:0}
-.idea.li .idea-t{margin-top:2px}
-.idea.li .idea-b{margin-top:4px}
-.idea.li .idea-row{margin-top:0;flex-direction:column;flex:0 0 auto;gap:6px}
-.idea.li .idea-row .btn{width:auto;padding:9px 16px;font-size:13.5px;white-space:nowrap}
-.idea.li .idea-del{width:34px;height:30px;margin-left:0}
-.idea.li .idea-pin{width:34px;height:30px}
-.idea-row .btn{flex:1;margin-top:0}
+/* 카드형: 위에 제목·갈래, 아래에 '시작' + 아이콘 두 개.
+   예전엔 세로로 쌓여 "시작 / 압정 / 삭제"가 횡하게 늘어섰다(2026-12-08 지적). */
+.idea.li{display:block;padding:15px 15px 13px}
+.idea.li .idea-head{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.idea.li .idea-t{flex:1 1 auto;min-width:0;font-size:15.5px;line-height:1.4}
+.idea.li .idea-b{margin-top:6px;font-size:13px;line-height:1.55}
+.idea.li .idea-row{display:flex;gap:8px;margin-top:12px;align-items:center}
+.idea.li .idea-row .idea-go{flex:1;margin-top:0;padding:10px 14px;font-size:14px}
+.idea-icons{display:flex;gap:6px;flex:0 0 auto}
+.idea-ic{
+  width:38px;height:38px;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-3);border-radius:var(--r-md);display:grid;place-items:center;
+  padding:0;cursor:pointer;transition:color .15s,border-color .15s,background .15s;
+}
+.idea-ic svg{width:17px;height:17px}
+.idea-ic.on{color:var(--accent,#c8892f);border-color:currentColor;background:var(--surface-2,#faf6ef)}
+.idea-ic.danger:active{color:#d4544c;border-color:#d4544c}
+.idea-ic:active{transform:scale(.96)}
+.idea-flag{color:var(--accent,#c8892f);display:inline-flex;align-items:center}
+.idea-flag svg{width:13px;height:13px}
+.idea.li.pinned{border-color:color-mix(in srgb,var(--accent,#c8892f) 40%,var(--line-soft))}
 .idea-del{
   flex:0 0 auto;width:42px;border:1px solid var(--line);background:var(--surface);
   color:var(--ink-3);border-radius:var(--r-md);display:grid;place-items:center;
@@ -1301,10 +1323,18 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
 .msgcol{display:flex;flex-direction:column;align-items:flex-start;max-width:88%;min-width:0}
 .row.me .msgcol{align-items:flex-end}
 .msgcol .bub{max-width:100%}
-.mtime{font-size:11.5px;color:var(--ink-3);margin-right:2px;letter-spacing:-.01em}
+/* 시각과 단추가 같은 줄에서 어긋나 보이던 문제(2026-12-08 지적).
+   시각은 여백 없는 글자, 단추는 안쪽 여백을 가진 상자라 기준선이 달랐다.
+   높이·줄간격을 맞추고 세로 가운데로 모은다. */
+.mtime{
+  font-size:11.5px;color:var(--ink-3);letter-spacing:-.01em;
+  display:inline-flex;align-items:center;height:24px;padding:0 3px 0 0;
+  line-height:1;white-space:nowrap;
+}
 .acts{
   display:flex;gap:2px;margin:3px 0 0;opacity:0;
   transition:opacity .18s;pointer-events:none;flex-wrap:nowrap;
+  align-items:center;
 }
 .acts button{white-space:nowrap}
 .row.ai.show-acts .acts,.row.ai:hover .acts{opacity:1;pointer-events:auto}
@@ -1317,8 +1347,9 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
 .row.me .acts .mtime{opacity:1}
 .acts button{
   border:0;background:transparent;color:var(--ink-3);
-  font-size:11.5px;font-weight:600;padding:4px 8px;border-radius:8px;
-  cursor:pointer;display:flex;align-items:center;gap:4px;
+  font-size:11.5px;font-weight:600;padding:0 8px;border-radius:8px;
+  cursor:pointer;display:inline-flex;align-items:center;gap:4px;
+  height:24px;line-height:1;
 }
 .acts button:hover{background:var(--surface-2);color:var(--ink)}
 .acts button:active{transform:scale(.96)}
@@ -1359,12 +1390,13 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
 .bub code{
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
   font-size:.92em;background:var(--surface-2);padding:1.5px 5px;border-radius:5px;
+  color:var(--ink-2);
 }
-.bub a{color:#1a6ee0;text-decoration:underline;text-underline-offset:2px;font-weight:600}
+.bub a{color:var(--link);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2.5px;font-weight:600}
 /* 다크에서는 #1a6ee0 이 어두운 바탕에 묻힌다 → 밝은 하늘색으로 */
-html[data-theme="dark"] .bub a{color:#7cb4ff}
+html[data-theme="dark"] .bub a{color:var(--link)}
 @media (prefers-color-scheme:dark){
-  html:not([data-theme="light"]) .bub a{color:#7cb4ff}
+  html:not([data-theme="light"]) .bub a{color:var(--link)}
 }
 .bub .mdl{margin:6px 0;padding-left:18px}
 .bub ol.mdl{padding-left:20px}
@@ -2009,6 +2041,8 @@ html[data-skin="pickle"]{
     --line:#2e3136; --line-soft:#25272b;
     --ink:#f1f5f9; --ink-2:#b6c2d2; --ink-3:#8b98ab;
     --accent:#9fd4f8; --accent-ink:#0f172a;
+    --hi:#a9c2da; --hi-bg:rgba(169,194,218,.10);
+    --link:#8fb3d9;
     --ok:#4ade80; --ok-bg:#142b1d;
     --warn:#fbbf24; --warn-bg:#2b2210;
     --danger:#fb7185; --danger-bg:#2e151d;
@@ -2019,6 +2053,8 @@ html[data-skin="pickle"][data-theme="dark"]{
   --line:#2e3136; --line-soft:#25272b;
   --ink:#f1f5f9; --ink-2:#b6c2d2; --ink-3:#8b98ab;
   --accent:#9fd4f8; --accent-ink:#0f172a;
+  --hi:#a9c2da; --hi-bg:rgba(169,194,218,.10);
+  --link:#8fb3d9;
   --ok:#4ade80; --ok-bg:#142b1d;
   --warn:#fbbf24; --warn-bg:#2b2210;
   --danger:#fb7185; --danger-bg:#2e151d;
@@ -2089,6 +2125,10 @@ html[data-skin="pickle"] .card .btn.ghost{
 #menu-btn svg{width:20px;height:20px}
 .memsec-h{min-height:34px}
 /* 글자 하한: 12px 미만은 읽기 어렵다(태그·메타만 예외로 11.5px) */
+.setsec{display:flex;align-items:baseline;gap:8px;margin:22px 2px 9px}
+.setsec:first-of-type{margin-top:6px}
+.setsec-t{font-size:12.5px;font-weight:800;color:var(--ink);letter-spacing:.02em}
+.setsec-s{font-size:11.5px;color:var(--ink-3)}
 .idea-tag,.svc-state,.li-meta,.mtime,.daysep,.bubmodel{font-size:12px}
 .memsec-h button,.acts button{font-size:12px}
 /* 탭바 글자·아이콘을 조금 키워 손가락 표적과 가독성 확보 */
@@ -2101,7 +2141,10 @@ html[data-skin="pickle"] #tabbar button{font-size:11.5px;width:60px;height:56px}
 }
 
 /* ===== 2026-12-07 터치 표적 보정 (2차) ===== */
-.acts button{padding:8px 10px;font-size:12px;min-height:34px}
+/* 시각(.mtime)과 같은 줄에 서므로 높이를 똑같이 맞춘다.
+   예전엔 단추만 min-height:34px 이라 시각과 위아래로 어긋났다(2026-12-08). */
+.acts button{padding:0 10px;font-size:12px;min-height:34px;height:34px}
+.acts .mtime{height:34px}
 .idea-del{width:40px;height:38px}
 .idea.li .idea-del{width:40px;height:38px}
 .sk-x{width:36px;height:36px}
@@ -4462,16 +4505,29 @@ function renderIdeas(all,keepShown){
   if(!keepShown) ideaShown=IDEA_PAGE;
   const slice=list.slice(0,ideaShown);
   slice.forEach(it=>{
-    const d=el('div','idea li');
-    const main=el('div','idea-main');
-    main.innerHTML='<div class="idea-t">'+esc(it.title)+'</div>'+
-      '<span class="idea-tag">'+esc(it.category||'추천')+'</span>'+
-      '<div class="idea-b">'+esc(it.body||'')+'</div>';
-    d.appendChild(main);
+    const d=el('div','idea li'+(it.pinned?' pinned':''));
+    // 위: 제목과 갈래. 남긴 카드는 압정 표시를 제목 옆에 조그맣게 붙인다.
+    const head=el('div','idea-head');
+    const ttl=el('div','idea-t',esc(it.title));
+    head.appendChild(ttl);
+    const tag=el('span','idea-tag',esc(it.category||'추천'));
+    head.appendChild(tag);
+    if(it.pinned){
+      const flag=el('span','idea-flag');
+      flag.innerHTML='<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></svg>';
+      head.appendChild(flag);
+    }
+    d.appendChild(head);
+    d.appendChild(el('div','idea-b',esc(it.body||'')));
+
+    // 아래: '시작'이 넓게, 그 오른쪽에 아이콘 두 개를 나란히.
     const row=el('div','idea-row');
-    const go=el('button','btn primary','시작');
+    const go=el('button','btn primary idea-go','시작');
     go.onclick=()=>takeIdea(it,go);
-    const pinb=el('button','idea-pin'+(it.pinned?' on':''));
+    row.appendChild(go);
+
+    const icons=el('div','idea-icons');
+    const pinb=el('button','idea-ic'+(it.pinned?' on':''));
     pinb.setAttribute('aria-label',it.pinned?'남겨두기 해제':'이 제안 남겨두기');
     pinb.title=it.pinned?'남겨두기 해제':'남겨두기';
     pinb.innerHTML='<svg viewBox="0 0 24 24" fill="'+(it.pinned?'currentColor':'none')+
@@ -4488,9 +4544,12 @@ function renderIdeas(all,keepShown){
         toast(want?'남겨뒀어요. 시간이 지나도 안 지워져요':'남겨두기를 풀었어요');
       }).catch(()=>toast('바꾸지 못했어요'));
     };
-    const del=el('button','idea-del');
+    icons.appendChild(pinb);
+
+    const del=el('button','idea-ic danger');
     del.setAttribute('aria-label','이 제안 지우기');
-    del.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 7h14M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M7 7l.8 12.1A1.9 1.9 0 0 0 9.7 21h4.6a1.9 1.9 0 0 0 1.9-1.9L17 7"/></svg>';
+    del.title='지우기';
+    del.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h14M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M7 7l.8 12.1A1.9 1.9 0 0 0 9.7 21h4.6a1.9 1.9 0 0 0 1.9-1.9L17 7"/></svg>';
     del.onclick=()=>{
       fetch('/api/ideas/dismiss',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
         body:new URLSearchParams({id:it.id})})
@@ -4499,7 +4558,8 @@ function renderIdeas(all,keepShown){
         renderIdeas(all,true); toast('이 제안은 다시 만들지 않을게요');
       }).catch(()=>toast('지우지 못했어요'));
     };
-    row.appendChild(go); row.appendChild(pinb); row.appendChild(del);
+    icons.appendChild(del);
+    row.appendChild(icons);
     d.appendChild(row);
     host.appendChild(d);
   });
@@ -5486,6 +5546,10 @@ function watchUpdate(n){
     if(n<120) UPDWATCH=setTimeout(()=>watchUpdate(n+1),3000);
   }).catch(()=>{ if(n<120) UPDWATCH=setTimeout(()=>watchUpdate(n+1),4000); });
 }
+function setSec(title, sub){
+  return '<div class="setsec"><span class="setsec-t">'+esc(title)+'</span>'+
+    (sub?'<span class="setsec-s">'+esc(sub)+'</span>':'')+'</div>';
+}
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
     if(!d || typeof d !== 'object') d = {};
@@ -5500,6 +5564,7 @@ function loadSettings(){
     pageview.innerHTML=
       '<h2 class="page-h">설정</h2>'+
       '<p class="page-sub">맥클이 쓰는 키와 로그인, 대화 기록을 관리합니다.</p>'+
+      setSec('한눈에','지금 상태와 연결')+
       '<div class="card" id="tok-card">'+
         '<div class="card-h"><div class="card-t">토큰 사용량</div>'+
           '<span class="svc-count" id="tok-count">확인 중…</span></div>'+
@@ -5517,6 +5582,7 @@ function loadSettings(){
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>'+
           '다시 확인</button>'+
       '</div>'+
+      setSec('꾸미기','테마와 화면')+
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">디자인 테마</div></div>'+
         '<div class="card-m">맥클 기본 스타일과 피클 스타일 중 원하는 테마를 고릅니다.</div>'+
@@ -5543,6 +5609,7 @@ function loadSettings(){
           '<button class="btn '+(curTheme()==='dark'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'dark\')">어둡게</button>'+
         '</div>'+
       '</div>'+
+      setSec('AI와 알림','두뇌·키·알림')+
       '<div class="card" id="engine-card">'+
         '<div class="card-h"><div class="card-t">두뇌</div>'+
           '<span class="tag" id="engine-tag">확인 중…</span></div>'+
@@ -5613,6 +5680,7 @@ function loadSettings(){
         '</div>'+
         '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
       '</div>'+
+      setSec('관리','업데이트·기록·게스트')+
       '<div class="card" id="upd-card">'+
         '<div class="card-h"><div class="card-t">맥클 업데이트</div>'+
           '<span class="tag" id="upd-tag">확인 중…</span></div>'+
@@ -5622,6 +5690,7 @@ function loadSettings(){
           '<button class="btn ghost" style="width:auto" onclick="updateCheck(true)">다시 확인</button>'+
         '</div>'+
       '</div>'+
+      setSec('연결과 보안','로그인·접속')+
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
         '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+
