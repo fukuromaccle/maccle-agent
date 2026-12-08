@@ -7,6 +7,13 @@
 
 텔레그램 토큰: ~/agent/secrets/telegram.key (한 줄)
 받는 사람(chat id): ~/agent/state/telegram_chat.json  {"chat_id": 123}
+
+라인(Messaging API) — 설정해 두면 텔레그램과 같은 글을 함께 보낸다.
+채널 액세스 토큰: ~/agent/secrets/line.key (한 줄)
+받는 사람(user id): ~/agent/state/line_user.json  {"user_id": "U..."}
+무료 플랜은 월 200건(일본 기준)이라 푸시가 비싸다. 그래서 라인은
+'꼭 알아야 하는 것'(예약 결과·먼저 알림)에만 쓰고, 답장으로 이어지는
+대화는 텔레그램이 맡는다. 둘 중 하나라도 성공하면 성공으로 본다.
 """
 import json
 import subprocess
@@ -19,6 +26,10 @@ import paths as _paths
 AGENT = _paths.HOME
 TG_KEY = AGENT / "secrets" / "telegram.key"
 TG_CHAT = AGENT / "state" / "telegram_chat.json"
+LINE_KEY = AGENT / "secrets" / "line.key"
+LINE_USER = AGENT / "state" / "line_user.json"
+# 라인 푸시는 한 번에 5000자까지. 넉넉히 잘라 보낸다.
+LINE_LIMIT = 4500
 
 # 텔레그램은 4096자까지만 받는다
 TG_LIMIT = 3900
@@ -171,13 +182,72 @@ def telegram_edit(message_id, text: str, chat_id=None, markdown: bool = False) -
         return False
 
 
+def line_token() -> str:
+    try:
+        return LINE_KEY.read_text().strip()
+    except Exception:
+        return ""
+
+
+def line_user_id():
+    try:
+        return json.loads(LINE_USER.read_text()).get("user_id")
+    except Exception:
+        return None
+
+
+def set_line_user(user_id: str) -> bool:
+    try:
+        LINE_USER.parent.mkdir(parents=True, exist_ok=True)
+        LINE_USER.write_text(json.dumps({"user_id": user_id}, ensure_ascii=False))
+        LINE_USER.chmod(0o600)
+        return True
+    except Exception:
+        return False
+
+
+def line_ready() -> bool:
+    """토큰과 받는 사람이 모두 있어야 보낼 수 있다."""
+    return bool(line_token() and line_user_id())
+
+
+def line(text: str, user_id=None) -> bool:
+    """라인 Messaging API 로 푸시 메시지를 보낸다.
+
+    설정이 없으면 조용히 False(다른 알림 경로에 영향 없음).
+    """
+    tok = line_token()
+    uid = user_id or line_user_id()
+    if not tok or not uid:
+        return False
+    t = (text or "").strip()
+    if not t:
+        return False
+    if len(t) > LINE_LIMIT:
+        t = t[:LINE_LIMIT] + "\n…(줄임)"
+    try:
+        r = httpx.post(
+            "https://api.line.me/v2/bot/message/push",
+            headers={"Authorization": f"Bearer {tok}",
+                     "Content-Type": "application/json"},
+            json={"to": uid, "messages": [{"type": "text", "text": t}]},
+            timeout=12,
+        )
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
 def notify(title: str, body: str, subtitle: str = "", phone: bool = True) -> bool:
-    """맥 알림 + (가능하면) 텔레그램. 하나라도 성공하면 True."""
+    """맥 알림 + (가능하면) 텔레그램 + 라인. 하나라도 성공하면 True."""
     mac = mac_notify(title, body, subtitle)
-    tg = False
-    if phone:
-        tg = telegram(f"*{title}*\n{body}" if title else body)
-    return mac or tg
+    if not phone:
+        return mac
+    plain = (title + "\n" + body) if title else body
+    tg = telegram(f"*{title}*\n{body}" if title else body)
+    # 라인은 서식이 없다. 평문으로 보낸다.
+    ln = line(plain)
+    return mac or tg or ln
 
 
 if __name__ == "__main__":

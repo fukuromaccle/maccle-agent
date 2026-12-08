@@ -7332,6 +7332,21 @@ def icon(name: str):
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.post("/api/line_test")
+def api_line_test():
+    """라인 설정이 실제로 동작하는지 확인한다(설정 화면의 '확인' 단추)."""
+    try:
+        import notify as _nf
+        if not _nf.line_ready():
+            return JSONResponse({"ok": False,
+                                 "reason": "토큰 또는 받는 사람이 없어요"})
+        ok = _nf.line("맥클 라인 연결 확인 — 이 글이 보이면 설정이 끝났어요.")
+        return JSONResponse({"ok": bool(ok),
+                             "reason": "" if ok else "라인이 보내기를 거부했어요"})
+    except Exception as e:
+        return JSONResponse({"ok": False, "reason": type(e).__name__})
+
+
 @app.get("/favicon.ico")
 def favicon():
     """브라우저가 늘 자동으로 부른다. 없으면 콘솔에 404 가 남아

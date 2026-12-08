@@ -27,6 +27,8 @@ SERVICE_DEFS = [
      "desc": "사이트를 열고 누르고 입력"},
     {"id": "telegram", "name": "텔레그램", "emoji": "✈️",
      "desc": "폰에서 시키고 답 받기"},
+    {"id": "line", "name": "라인", "emoji": "💬",
+     "desc": "같은 알림을 라인으로도 받기"},
     {"id": "maccal", "name": "캘린더", "emoji": "📅",
      "desc": "맥 캘린더 읽기·추가 (아이클라우드면 폰에도)"},
     {"id": "mail", "name": "메일", "emoji": "📬",
@@ -91,6 +93,21 @@ def check_telegram():
         return _off("아직 대화가 연결되지 않았어요",
                     "텔레그램에서 /start <접속코드> 를 보내 주세요")
     return _ok({"detail": "폰과 연결됨"})
+
+
+def check_line():
+    p = SECRETS / "line.key"
+    if not p.exists() or not p.read_text().strip():
+        return _off("채널 액세스 토큰이 없어요",
+                    "라인 Messaging API 채널 토큰을 넣어 주세요")
+    try:
+        uid = json.loads((STATE / "line_user.json").read_text()).get("user_id")
+    except Exception:
+        uid = None
+    if not uid:
+        return _off("받는 사람이 정해지지 않았어요",
+                    "라인 공식 계정에 말을 걸어 user id 를 등록해 주세요")
+    return _ok({"detail": "라인과 연결됨"})
 
 
 _CACHE = {}
@@ -222,6 +239,7 @@ CHECKS = {
     "gemini": check_gemini,
     "chrome": check_chrome,
     "telegram": check_telegram,
+    "line": check_line,
     "maccal": check_maccal,
     "mail": check_mail,
     "map": check_map,
