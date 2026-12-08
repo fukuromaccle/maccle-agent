@@ -3014,10 +3014,12 @@ function renderChunk(list, bottom){
         row.classList.add('hassteps');
       }
     }
-    if(m.next && m.role==='assistant') frag.appendChild(nextBubble(m.next));
     // 가장 최근 답변에는 동작을 항상 보이게
     if(row.classList.contains('ai')) row.classList.add('show-acts');
+    // 답 → 그 다음 제안 순서. 예전엔 제안을 먼저 붙여 새로고침하면
+    // '추가로 물어보는 말'이 답보다 위에 보였다(2026-12-08 신고).
     frag.appendChild(row);
+    if(m.next && m.role==='assistant') frag.appendChild(nextBubble(m.next));
   });
   if(bottom) log.appendChild(frag);
   else if(anchor) log.insertBefore(frag, anchor);
@@ -7267,6 +7269,17 @@ def icon(name: str):
     if fn not in ICONS or not p.exists():
         return JSONResponse({"error": "no icon"}, status_code=404)
     return HTMLResponse(content=p.read_bytes(), media_type=ICONS[fn],
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/favicon.ico")
+def favicon():
+    """브라우저가 늘 자동으로 부른다. 없으면 콘솔에 404 가 남아
+    uicheck 같은 점검이 '오류 있음'으로 읽는다(2026-12-08)."""
+    p = Path(__file__).parent / "icon-180.png"
+    if not p.exists():
+        return JSONResponse({"error": "no icon"}, status_code=404)
+    return HTMLResponse(content=p.read_bytes(), media_type="image/png",
                         headers={"Cache-Control": "public, max-age=86400"})
 
 

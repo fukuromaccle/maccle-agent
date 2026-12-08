@@ -2579,10 +2579,12 @@ function renderChunk(list, bottom){
         row.classList.add('hassteps');
       }
     }
-    if(m.next && m.role==='assistant') frag.appendChild(nextBubble(m.next));
     // 가장 최근 답변에는 동작을 항상 보이게
     if(row.classList.contains('ai')) row.classList.add('show-acts');
+    // 답 → 그 다음 제안 순서. 예전엔 제안을 먼저 붙여 새로고침하면
+    // '추가로 물어보는 말'이 답보다 위에 보였다(2026-12-08 신고).
     frag.appendChild(row);
+    if(m.next && m.role==='assistant') frag.appendChild(nextBubble(m.next));
   });
   if(bottom) log.appendChild(frag);
   else if(anchor) log.insertBefore(frag, anchor);

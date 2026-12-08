@@ -474,6 +474,14 @@ def run_job(job_path: Path):
     if "done" not in job_events_read(job_id):
         emit({"kind": "done", "answer": answer, "auto": auto, "model": model,
               "elapsed": round(max(0.0, time.time() - T0), 1)})
+
+    # 일이 끝났으면 에이전트가 열어 둔 크롬 탭을 닫는다.
+    # (맥미니 화면에 조사하던 창이 계속 남아 있던 문제, 2026-12-08)
+    try:
+        import browser_page as _bp
+        _bp.close_agent_tab()
+    except Exception:
+        pass
     # 작업이 끝나기 직전에 사용자가 보낸 말이 아직 남아 있으면 이어서 처리한다.
     # (마지막 단계 뒤에 도착해 반영되지 못한 말을 버리면 사용자는 답을 못 받는다)
     try:

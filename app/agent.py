@@ -416,9 +416,10 @@ TOOLS = [{
                         "action=find 는 장소 이름→주소·좌표, "
                         "action=route 는 두 곳 사이 거리·시간(자동차/도보/자전거), "
                         "action=near 는 어떤 지점 반경 안의 식당·카페·약국 등. "
+                        "action=maplink 는 이름·주소만으로 지도 링크를 즉시 만든다(네트워크 없음). "
                         "거리·경로를 물었을 때만 쓴다. 결과의 map 주소는 그때만 링크로 쓴다.",
          "parameters": {"type": "OBJECT", "properties": {
-             "action": {"type": "STRING", "description": "where | find | route | near"},
+             "action": {"type": "STRING", "description": "where | find | route | near | maplink"},
              "place": {"type": "STRING", "description": "찾을 장소 이름(find, 쉼표로 여러 곳을 한 번에 넘길 수 있다) 또는 주변 검색의 기준 지점(near)"},
              "start": {"type": "STRING", "description": "출발지(route)"},
              "end": {"type": "STRING", "description": "도착지(route)"},
@@ -646,11 +647,11 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
 
 위치·지도:
 - "○○ 어디야", "○○까지 얼마나 걸려", "근처 맛집/카페" → map 도구. 지도 사이트를 브라우저로 열지 마라.
-- **지도 링크를 만들려고 map 도구를 부르지 마라. 그게 답을 느리게 만든다.**
-  장소 이름은 그냥 글자로 쓰면 아이폰이 알아서 눌러 준다. 링크를 억지로 만들지 않는다.
-- 정확한 주소를 아는 곳(가게·건물·숙소)은 주소 글자를 그대로 적어 준다. 예: "도쿄도 시부야구 ...". 주소 글자도 눌린다.
-- map 도구는 사용자가 **거리·소요시간·경로·내 위치**를 물었을 때만 쓴다. 그때는 결과의 `지도:` 주소를 위치를 말한 글자에 링크로 걸어도 좋다.
-- 답에 장소가 여러 개 나와도 지도 주소를 찾느라 단계를 쓰지 마라. 본문 내용이 먼저다.
+- **아이폰 홈화면 앱에서는 주소·전화번호 글자가 자동으로 눌리지 않는다.**(WKWebView 기본값이 감지 꺼짐) 그래서 지도 링크는 우리가 직접 만들어 준다.
+- 링크를 만들 때는 `map` 도구의 **action=maplink** 를 쓴다. 이름만 넘기면 네트워크 없이 즉시 구글·네이버 지도 링크를 만든다. 지오코딩(find)을 하지 마라. 그게 답을 느리게 만든다.
+- 답에 나온 장소는 **그 이름 글자에 링크를 건다.** 예: [써니 미노시마점](구글지도주소). 별도 "지도 보기" 줄을 붙이지 않는다.
+- **maplink 는 작업당 한 번만 부른다.** 이름을 쉼표로 묶어 한 번에 넘긴다.
+- map 의 find·near·route 는 거리·소요시간·경로·주변을 물었을 때만 쓴다.
 - where 는 IP 추정이라 정확하지 않다. 사용자가 "내 위치"를 물으면 추정이라고 밝힌다.
 - 주소·전화는 OpenStreetMap 자료라 실제 가게와 다를 수 있다. 확정 정보(영업시간·예약)는 없다고 말한다.
 
@@ -2048,6 +2049,23 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                         if not obs:
                             obs = ("그런 이름의 장소를 찾지 못했다. "
                                    "이름을 바꿔 다시 찾지 말고 링크 없이 답해라.")
+                    elif _act == "maplink":
+                        # 네트워크를 쓰지 않는다. 이름·주소 글자만으로 지도 링크를
+                        # 바로 만든다(2026-12-08: 홈화면 웹앱은 주소 자동 인식이
+                        # 꺼져 있어(WKWebView dataDetectorTypes 기본 None) 링크가
+                        # 없으면 눌리지 않는다. 그렇다고 지오코딩을 하면 느려진다).
+                        import re as _re2
+                        import urllib.parse as _up
+                        _q = args.get("place") or ""
+                        _items = [x.strip() for x in _re2.split(r"[,;\n·|]+", _q) if x.strip()]
+                        _lines = []
+                        for _nm in _items[:12]:
+                            _g = ("https://www.google.com/maps/search/?api=1&query="
+                                  + _up.quote(_nm))
+                            _n = ("https://map.naver.com/p/search/" + _up.quote(_nm))
+                            _lines.append("%s\n  구글: %s\n  네이버: %s" % (_nm, _g, _n))
+                        obs = ("지도 링크(네트워크 안 씀, 즉시):\n" + "\n".join(_lines)
+                               if _lines else "이름을 주지 않았다.")
                     elif _act == "route":
                         r = _pl.route(args.get("start") or "", args.get("end") or "",
                                       (args.get("mode") or "driving").lower())

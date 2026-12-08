@@ -120,3 +120,47 @@ def reset_page(page):
         page.evaluate("() => document.documentElement.setAttribute('data-agent','1')")
     except Exception:
         pass
+
+
+def close_agent_tab():
+    """작업이 끝나면 에이전트 탭을 닫는다.
+
+    남겨 두면 맥미니 화면에 조사하던 창이 그대로 남아 사용자를 놀라게 한다
+    (2026-12-08 신고: 지도 검색 창이 계속 열려 있었다). 다음 작업은
+    ensure_tab() 이 새 탭을 만들어 이어 간다.
+    """
+    st = _load()
+    tid = st.get("target_id")
+    closed = False
+    # 저장된 탭 id 로 먼저 닫는다(주소가 바뀌면 data-agent 표식이 사라진다).
+    if tid:
+        try:
+            req = urllib.request.Request(CDP + "/json/close/" + tid, method="GET")
+            with urllib.request.urlopen(req, timeout=5) as r:
+                r.read()
+            closed = True
+        except Exception:
+            pass
+    # 표식이 남아 있는 탭도 함께 정리한다.
+    try:
+        with urllib.request.urlopen(CDP + "/json/list", timeout=4) as r:
+            tabs = json.loads(r.read().decode())
+        for t in tabs:
+            if t.get("type") != "page":
+                continue
+            url = t.get("url") or ""
+            title = t.get("title") or ""
+            if url.startswith("about:blank") or "data-agent" in str(t):
+                try:
+                    urllib.request.urlopen(CDP + "/json/close/" + t["id"], timeout=5).read()
+                    closed = True
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    st.pop("target_id", None)
+    _save(st)
+    # 탭을 0개로 만들면 Playwright 가 붙지 못한다
+    # ("Browser context management is not supported"). 빈 탭 하나는 남긴다.
+    ensure_tab()
+    return closed
