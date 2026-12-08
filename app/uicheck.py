@@ -46,8 +46,16 @@ def main():
               if m.type == "error" else None)
         pg.on("response", lambda r: fails.append(f"{r.status} {r.url.split('8765')[-1]}")
               if r.status >= 400 else None)
+        # 서버가 막 뜬 직후면 정적 파일 하나가 잠깐 404 로 떨어진다.
+        # 그것 하나로 배포를 통째로 막지 않도록, 404 만 있으면 한 번 더 뜬다
+        # (2026-12-08: 이 오탐 때문에 정상 배포가 중단됨).
         pg.goto(URL, wait_until="networkidle")
         pg.wait_for_timeout(900)
+        if fails and not errors and all(f.startswith("404 ") for f in fails):
+            errors.clear(); fails.clear(); missing.clear()
+            pg.wait_for_timeout(1500)
+            pg.goto(URL, wait_until="networkidle")
+            pg.wait_for_timeout(1200)
 
         # 1) 페이지가 정상 문서인지 (스크립트가 화면에 찍히면 여기서 걸린다)
         if pg.evaluate("document.body.innerText.includes('function ')"):

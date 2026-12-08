@@ -39,6 +39,40 @@ KIND_TAGS = {
 }
 
 
+
+def _map_url(lat, lon, name="", cc="", start=None, mode="driving"):
+    """위치 지도 링크. 국내(KR)는 네이버 지도, 그 밖은 구글 지도.
+
+    이름을 넣으면 그 이름으로 검색되게 해서, 링크를 눌렀을 때
+    좌표 핀만 찍힌 화면이 아니라 장소 정보가 보이게 한다.
+    """
+    import urllib.parse as _up
+    is_kr = (cc or "").upper() == "KR"
+    nm = (name or "").strip()
+    if start:
+        # 길찾기
+        if is_kr:
+            a_lat, a_lon, a_name = start
+            seg = "%.6f,%.6f,%s" % (a_lon, a_lat, _up.quote(a_name or "출발"))
+            seg2 = "%.6f,%.6f,%s" % (lon, lat, _up.quote(nm or "도착"))
+            prof = {"driving": "car", "walking": "walk",
+                    "cycling": "bicycle"}.get(mode, "car")
+            return "https://map.naver.com/p/directions/%s/%s/-/%s" % (seg, seg2, prof)
+        prof = {"driving": "driving", "walking": "walking",
+                "cycling": "bicycling"}.get(mode, "driving")
+        return ("https://www.google.com/maps/dir/?api=1&origin=%.6f,%.6f"
+                "&destination=%.6f,%.6f&travelmode=%s"
+                % (start[0], start[1], lat, lon, prof))
+    if is_kr:
+        if nm:
+            return "https://map.naver.com/p/search/" + _up.quote(nm)
+        return "https://map.naver.com/p?c=%.6f,%.6f,16,0,0,0,dh" % (lon, lat)
+    if nm:
+        return "https://www.google.com/maps/search/?api=1&query=" + _up.quote(nm) + \
+               "&center=%.6f,%.6f" % (lat, lon)
+    return "https://www.google.com/maps?q=%.6f,%.6f" % (lat, lon)
+
+
 def _get(url, params=None, timeout=20, raw=False):
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
@@ -89,11 +123,13 @@ def geocode(place, limit=3):
     out = []
     for r in rows:
         lat, lon = float(r["lat"]), float(r["lon"])
+        cc = ((r.get("address") or {}).get("country_code") or "").upper()
+        nm = r.get("name") or r.get("display_name", "").split(",")[0]
         out.append({
-            "name": r.get("name") or r.get("display_name", "").split(",")[0],
+            "name": nm,
             "address": r.get("display_name", ""),
-            "lat": lat, "lon": lon,
-            "map": "https://www.google.com/maps?q=%s,%s" % (lat, lon),
+            "lat": lat, "lon": lon, "cc": cc,
+            "map": _map_url(lat, lon, nm, cc),
         })
     c[key] = {"t": time.time(), "v": out}
     _cache_save(c)
@@ -108,8 +144,12 @@ def reverse(lat, lon):
         return c[key]["v"]
     r = _get("https://nominatim.openstreetmap.org/reverse",
              {"lat": lat, "lon": lon, "format": "json"})
-    out = {"address": r.get("display_name", ""),
-           "map": "https://www.google.com/maps?q=%s,%s" % (lat, lon)}
+    cc = ((r.get("address") or {}).get("country_code") or "").upper()
+    nm = (r.get("address") or {}).get("suburb") or \
+         (r.get("address") or {}).get("city") or \
+         r.get("display_name", "").split(",")[0]
+    out = {"address": r.get("display_name", ""), "cc": cc,
+           "map": _map_url(lat, lon, nm, cc)}
     c[key] = {"t": time.time(), "v": out}
     _cache_save(c)
     return out
@@ -147,10 +187,8 @@ def route(start, end, mode="driving"):
             "mode": mode, "km": round(km, 1), "minutes": int(round(mins)),
             "straight_km": round(_haversine((a[0]["lat"], a[0]["lon"]),
                                             (b[0]["lat"], b[0]["lon"])) / 1000, 1),
-            "map": "https://www.google.com/maps/dir/?api=1&origin=%.6f,%.6f&destination=%.6f,%.6f&travelmode=%s"
-                   % (a[0]["lat"], a[0]["lon"], b[0]["lat"], b[0]["lon"],
-                      {"driving": "driving", "walking": "walking",
-                       "cycling": "bicycling"}.get(mode, "driving"))}
+            "map": _map_url(b[0]["lat"], b[0]["lon"], b[0]["name"], b[0].get("cc", ""),
+                            start=(a[0]["lat"], a[0]["lon"], a[0]["name"]), mode=mode)}
 
 
 def nearby(place, kind="식당", radius=500, limit=8):
@@ -187,6 +225,10 @@ def nearby(place, kind="식당", radius=500, limit=8):
     if j is None:
         raise RuntimeError("주변 검색 서버가 응답하지 않습니다(%s). 잠시 뒤 다시 시도해 주세요."
                            % (type(last).__name__ if last else "빈 응답"))
+    try:
+        _cc = (reverse(lat, lon).get("cc") or "").upper()
+    except Exception:
+        _cc = ""
     rows = []
     for e in j.get("elements", []):
         t = e.get("tags") or {}
@@ -198,7 +240,7 @@ def nearby(place, kind="식당", radius=500, limit=8):
                      "address": ", ".join(filter(None, [t.get("addr:street"),
                                                         t.get("addr:housenumber")])),
                      "phone": t.get("phone") or "",
-                     "map": "https://www.google.com/maps?q=%.6f,%.6f" % (e["lat"], e["lon"])})
+                     "cc": _cc, "map": _map_url(e["lat"], e["lon"], name, _cc)})
     rows.sort(key=lambda r: r["meters"])
     return {"center": label, "kind": kind, "radius": radius, "items": rows[:limit]}
 
