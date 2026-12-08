@@ -281,6 +281,13 @@ def run_job(job_path: Path):
             try:
                 if not e.get("model"):
                     e["model"] = model
+                # 어느 계층으로 골랐는지도 함께 보낸다. 화면이 '나노'처럼
+                # 계층 이름을 붙여 보여 줄 수 있다(2026-12-09 신고: lite 로
+                # 답했는데 화면엔 그냥 'Gemini' 로만 떠서 구분이 안 됐다).
+                if not e.get("tier"):
+                    e["tier"] = _route_tier
+                if not e.get("reason"):
+                    e["reason"] = _route_reason
             except NameError:
                 pass
             if e.get("elapsed") is None:

@@ -2896,14 +2896,22 @@ function showCopySheet(txt){
   setTimeout(()=>{ ta.focus(); ta.select(); }, 80);
 }
 
-function modelLabel(n){
+const TIER_NAME={local:'로컬',nano:'나노',lite:'경량',main:'주력',pro:'고난도'};
+function modelLabel(n, tier){
   if(!n) return '';
   const m=String(n);
-  if(/gemma/i.test(m)) return '로컬 · gemma 26B';
-  if(/gemini-3\.8/.test(m)) return 'Gemini 3.8 Flash';
-  if(/gemini/i.test(m)) return 'Gemini';
-  if(/3\.5-lite|flash-lite/i.test(m)) return 'Gemini Flash Lite';
-  return shortModel(m);
+  let base;
+  if(/gemma/i.test(m)) base='로컬 · gemma 26B';
+  else if(/hydrogen/.test(m)) base='Gemini 4 Hydrogen';
+  else if(/gemini-3\.8/.test(m)) base='Gemini 3.8 Flash';
+  else if(/3\.1-flash-lite/.test(m)) base='Gemini 3.1 Flash Lite';
+  else if(/3\.5-flash-lite/.test(m)) base='Gemini 3.5 Flash Lite';
+  else if(/flash-lite/i.test(m)) base='Gemini Flash Lite';
+  else if(/gemini/i.test(m)) base='Gemini';
+  else base=shortModel(m);
+  // 어느 계층으로 골랐는지 앞에 붙인다. '나노'처럼 한눈에 보이게.
+  const t=TIER_NAME[tier];
+  return t ? (t+' · '+base) : base;
 }
 function elapsedLabel(sec){
   const n=Number(sec);
@@ -2914,7 +2922,7 @@ function elapsedLabel(sec){
   const h=Math.floor(m/60);
   return h+'시간 '+(m%60)+'분';
 }
-function bubble(role,text,ts,model,elapsed){
+function bubble(role,text,ts,model,elapsed,tier){
   const r=el('div','row '+(role==='user'?'me':role==='sys'?'sys':'ai'));
   r.dataset.ts=ts||''; r.dataset.role=role;
   const b=el('div','bub'); b.innerHTML=fmt(text); fillFileCards(b);
@@ -2922,7 +2930,7 @@ function bubble(role,text,ts,model,elapsed){
   // 어떤 모델이 답했는지 말풍선 아래에 작게 남긴다
   if(role!=='user' && model){
     const took=elapsedLabel(elapsed);
-    const mm=el('div','bubmodel', '🧠 '+modelLabel(model));
+    const mm=el('div','bubmodel', '🧠 '+modelLabel(model,tier));
     if(took) mm.appendChild(el('span','took',' · ⏱ '+took));
     col.appendChild(mm);
   }
@@ -3213,7 +3221,7 @@ function renderChunk(list, bottom){
       lab.appendChild(el('div','bub', '먼저 알려드려요 · '+esc(m.origin)+(m.title?' · '+esc(m.title):'')));
       frag.appendChild(lab);
     }
-    const row=bubble(m.role==='user'?'user':'ai', m.text, m.ts, m.model, m.elapsed);
+    const row=bubble(m.role==='user'?'user':'ai', m.text, m.ts, m.model, m.elapsed, m.route_tier);
     // 진행 카드였던 답은 '무슨 일을 했는지' 접이식으로 되살린다(새로고침해도 남는다)
     if(m.role==='assistant' && Array.isArray(m.steps) && m.steps.length){
       const shownSteps=m.steps.map(stepText).filter(Boolean);
@@ -3546,13 +3554,13 @@ function attachJob(job, existing, jobTitleIn){
                    options:e.options||[],recommend:e.recommend||0});
     } else if(e.kind==='done'){
       clearCards();
-      finishJob(box,det,sum,list,e.answer,img,tick,e.next,e.model,e.elapsed);
+      finishJob(box,det,sum,list,e.answer,img,tick,e.next,e.model,e.elapsed,e.tier);
     }
   };
   stream.onerror=()=>{ /* 자동 재연결 */ };
 }
 
-function finishJob(box,det,sum,list,answer,img,tick,nxt,model,elapsed){
+function finishJob(box,det,sum,list,answer,img,tick,nxt,model,elapsed,tier){
   fpDone(true);
   if(tick) clearInterval(tick);
   if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
@@ -3570,7 +3578,7 @@ function finishJob(box,det,sum,list,answer,img,tick,nxt,model,elapsed){
   if(cnt<=1 && box && box.parentElement){ box.style.display='none'; }
   if(img) img.remove();
   const isErr=/^\s*⚠️/.test(answer||'');
-  const r=bubble('ai', answer||'', null, model, elapsed);
+  const r=bubble('ai', answer||'', null, model, elapsed, tier);
   if(isErr) r.querySelector('.bub').classList.add('err');
   r.classList.add('show-acts');
   log.querySelectorAll('.row.ai.show-acts').forEach(n=>{ if(n!==r) n.classList.remove('show-acts'); });
