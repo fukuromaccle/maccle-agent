@@ -1048,10 +1048,11 @@ textarea::placeholder{color:var(--ink-3)}
 .sched-full{margin-top:6px;padding:10px 12px;background:var(--surface-2);border-radius:10px;
   font-size:12.5px;line-height:1.6;color:var(--ink-2);white-space:pre-wrap;
   word-break:break-word;max-height:260px;overflow-y:auto}
-/* ---------- 피클 레이아웃 (스킨 한정, 2026-12-07) ----------
-   맥클 스킨은 건드리지 않는다. 피클을 고른 사람에게만 플로팅 글래스
-   헤더·슬림 레일·플로팅 입력창을 얹는다. */
-html[data-skin="pickle"] header{
+/* ---------- 공통 레이아웃 (2026-12-08, 피클 기준으로 통일) ----------
+   예전엔 피클에만 플로팅 글래스 헤더·슬림 레일·플로팅 입력창을 얹어서
+   테마를 바꾸면 메뉴 위치와 크기까지 달라졌다. 이제 두 테마가 같은 뼈대를 쓴다.
+   색만 테마 토큰으로 갈린다. */
+html header{
   margin:calc(8px + var(--sat-top,0px)) 10px 4px;
   padding:9px 14px;border:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);
   border-radius:16px;
@@ -1060,13 +1061,13 @@ html[data-skin="pickle"] header{
   -webkit-backdrop-filter:saturate(180%) blur(18px);
   box-shadow:0 4px 18px -10px rgba(15,23,42,.28);
 }
-html[data-skin="pickle"] .brand{font-weight:800;letter-spacing:-.03em}
-html[data-skin="pickle"] #composer{
+html .brand{font-weight:800;letter-spacing:-.03em}
+html #composer{
   padding:8px 12px calc(12px + env(safe-area-inset-bottom));
   background:transparent;
 }
-html[data-skin="pickle"] #cbox,
-html[data-skin="pickle"] .cbox{
+html #cbox,
+html .cbox{
   border-radius:20px;
   border:1px solid var(--line-soft);
   background:color-mix(in srgb,var(--surface) 82%,transparent);
@@ -1077,33 +1078,33 @@ html[data-skin="pickle"] .cbox{
 
 /* PC: 슬림 레일(76px) — 아이콘만, 이름표는 작게 */
 @media (min-width:900px){
-  html[data-skin="pickle"]{--rail:76px}
-  html[data-skin="pickle"] body{grid-template-columns:var(--rail) 1fr}
-  html[data-skin="pickle"] #tabbar{
+  html{--rail:76px}
+  html body{grid-template-columns:var(--rail) 1fr}
+  html #tabbar{
     padding:16px 10px;gap:6px;align-items:center;
     background:color-mix(in srgb,var(--surface) 72%,transparent);
     backdrop-filter:saturate(180%) blur(16px);
     border-right:1px solid var(--line-soft);
   }
-  html[data-skin="pickle"] #tabbar button{
+  html #tabbar button{
     width:56px;height:52px;padding:0;border-radius:16px;
     flex-direction:column;justify-content:center;gap:3px;font-size:11.5px;
   }
-  html[data-skin="pickle"] #tabbar:before{
+  html #tabbar:before{
     content:"맥클";font-size:11px;font-weight:800;letter-spacing:-.02em;
     padding:0 0 12px;color:var(--ink-3);
   }
-  html[data-skin="pickle"] #tabbar button.on{
+  html #tabbar button.on{
     background:color-mix(in srgb,var(--accent) 34%,transparent);
     box-shadow:none;color:var(--ink);
   }
-  html[data-skin="pickle"] header{grid-column:2}
-  html[data-skin="pickle"] #log{max-width:min(1180px,100%);padding:20px 40px 10px}
-  html[data-skin="pickle"] #composer{max-width:min(1180px,100%);padding:8px 40px 22px}
-  html[data-skin="pickle"] .page{max-width:min(1180px,100%)}
-  html[data-skin="pickle"] .msgcol{max-width:86%}
-  html[data-skin="pickle"] #searchbar{left:var(--rail)}
-  html[data-skin="pickle"] #appview{left:var(--rail)}
+  html header{grid-column:2}
+  html #log{max-width:min(1180px,100%);padding:20px 40px 10px}
+  html #composer{max-width:min(1180px,100%);padding:8px 40px 22px}
+  html .page{max-width:min(1180px,100%)}
+  html .msgcol{max-width:86%}
+  html #searchbar{left:var(--rail)}
+  html #appview{left:var(--rail)}
 }
 
 /* 모바일: 하단 플로팅 캡슐 탭바 (본문 폭을 먹지 않는다)
@@ -1112,7 +1113,7 @@ html[data-skin="pickle"] .cbox{
 }
 @media (max-width:500px), (max-width:600px) and (max-height:700px),
        (max-width:760px) and (max-height:780px){
-  html[data-skin="pickle"] #tabbar{
+  html #tabbar{
     position:static;left:auto;right:auto;width:100%;
     border:0;border-top:1px solid var(--line-soft);
     border-radius:0;
@@ -1121,29 +1122,29 @@ html[data-skin="pickle"] .cbox{
     background:color-mix(in srgb,var(--surface) 92%,transparent);
     backdrop-filter:saturate(180%) blur(18px);
   }
-  html[data-skin="pickle"] #tabbar button{border-radius:12px}
-  html[data-skin="pickle"] #tabbar button.on{background:color-mix(in srgb,var(--accent) 34%,transparent)}
-  html[data-skin="pickle"] #tabbar button.on:before{background:var(--accent);top:0;left:50%;width:22px;height:2.5px;transform:translateX(-50%);border-radius:0 0 3px 3px}
-  html[data-skin="pickle"] header{margin:calc(4px + var(--sat-top,0px)) 8px 0}
+  html #tabbar button{border-radius:12px}
+  html #tabbar button.on{background:color-mix(in srgb,var(--accent) 34%,transparent)}
+  html #tabbar button.on:before{background:var(--accent);top:0;left:50%;width:22px;height:2.5px;transform:translateX(-50%);border-radius:0 0 3px 3px}
+  html header{margin:calc(4px + var(--sat-top,0px)) 8px 0}
   /* 탭바가 흐름 안에 있으므로 입력창은 바닥에 붙인다(빈 띠 없음) */
-  html[data-skin="pickle"] #composer{padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
-  html[data-skin="pickle"] #jumpbottom{bottom:calc(84px + env(safe-area-inset-bottom))}
-  html[data-skin="pickle"] #toast{bottom:calc(84px + env(safe-area-inset-bottom))}
-  html[data-skin="pickle"] #log{padding-bottom:12px}
-  html[data-skin="pickle"] .page{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  html #composer{padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
+  html #jumpbottom{bottom:calc(84px + env(safe-area-inset-bottom))}
+  html #toast{bottom:calc(84px + env(safe-area-inset-bottom))}
+  html #log{padding-bottom:12px}
+  html .page{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
 }
 
 /* 다크에서 글래스가 너무 밝아지지 않게 */
 @media (prefers-color-scheme:dark){
-  html[data-skin="pickle"]:not([data-theme="light"]) header,
-  html[data-skin="pickle"]:not([data-theme="light"]) #tabbar,
-  html[data-skin="pickle"]:not([data-theme="light"]) .cbox{
+  html:not([data-theme="light"]) header,
+  html:not([data-theme="light"]) #tabbar,
+  html:not([data-theme="light"]) .cbox{
     box-shadow:0 8px 24px -12px rgba(0,0,0,.7);
   }
 }
-html[data-skin="pickle"][data-theme="dark"] header,
-html[data-skin="pickle"][data-theme="dark"] #tabbar,
-html[data-skin="pickle"][data-theme="dark"] .cbox{
+html[data-theme="dark"] header,
+html[data-theme="dark"] #tabbar,
+html[data-theme="dark"] .cbox{
   box-shadow:0 8px 24px -12px rgba(0,0,0,.7);
 }
 
@@ -1406,6 +1407,15 @@ details.kcard{padding:0}
 .ksum{display:flex;align-items:center;gap:8px;padding:16px;cursor:pointer;list-style:none}
 .ksum::-webkit-details-marker{display:none}
 .ksum .card-t{flex:1}
+/* 마커를 숨긴 대신 오른쪽에 셰브론을 그린다. 이게 없으면 눌러도 되는 줄인지 모른다. */
+.ksum:after{
+  content:'';flex:0 0 auto;width:7px;height:7px;margin-left:2px;
+  border-right:1.8px solid var(--ink-3);border-bottom:1.8px solid var(--ink-3);
+  transform:rotate(45deg) translate(-2px,-2px);transition:transform .18s;opacity:.75;
+}
+details.kcard[open] .ksum:after{transform:rotate(225deg) translate(-2px,-2px)}
+/* 접힌 카드는 한 줄로 붙어 있어야 '목록'처럼 읽힌다 */
+details.kcard{margin-bottom:8px}
 details.kcard[open] .ksum{padding-bottom:6px}
 details.kcard>*:not(summary){margin-left:16px;margin-right:16px}
 details.kcard .card-m{margin-top:0}
@@ -2125,6 +2135,17 @@ html[data-skin="pickle"] .card .btn.ghost{
 #menu-btn svg{width:20px;height:20px}
 .memsec-h{min-height:34px}
 /* 글자 하한: 12px 미만은 읽기 어렵다(태그·메타만 예외로 11.5px) */
+/* 설정 한 줄: 이름 + 고르는 단추. 카드 셋을 한 카드 세 줄로 접었다(2026-12-08). */
+.setrow{display:flex;align-items:center;gap:10px;padding:9px 0;flex-wrap:nowrap}
+.setrow+.setrow{border-top:1px solid var(--line-soft)}
+.setrow-l{flex:0 0 auto;width:58px;font-size:13px;font-weight:700;color:var(--ink-2)}
+.seg{display:flex;gap:4px;flex:1;min-width:0;padding:3px;border-radius:11px;background:var(--surface-2)}
+.seg button{
+  flex:1;min-width:0;border:0;background:none;color:var(--ink-3);
+  font-family:inherit;font-size:12.5px;font-weight:700;
+  padding:7px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;
+}
+.seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
 .setsec{display:flex;align-items:baseline;gap:8px;margin:22px 2px 9px}
 .setsec:first-of-type{margin-top:6px}
 .setsec-t{font-size:12.5px;font-weight:800;color:var(--ink);letter-spacing:.02em}
@@ -2133,7 +2154,7 @@ html[data-skin="pickle"] .card .btn.ghost{
 .memsec-h button,.acts button{font-size:12px}
 /* 탭바 글자·아이콘을 조금 키워 손가락 표적과 가독성 확보 */
 #tabbar button{padding:9px 0 8px;font-size:11px}
-html[data-skin="pickle"] #tabbar button{font-size:11.5px;width:60px;height:56px}
+
 @media (hover:none){
   /* 손가락 기기: hover 로만 보이는 요소는 항상 보이게 */
   .li-del{opacity:.9}
@@ -5564,55 +5585,60 @@ function loadSettings(){
     pageview.innerHTML=
       '<h2 class="page-h">설정</h2>'+
       '<p class="page-sub">맥클이 쓰는 키와 로그인, 대화 기록을 관리합니다.</p>'+
+
+      // ── 한눈에 ──
       setSec('한눈에','지금 상태와 연결')+
-      '<div class="card" id="tok-card">'+
-        '<div class="card-h"><div class="card-t">토큰 사용량</div>'+
-          '<span class="svc-count" id="tok-count">확인 중…</span></div>'+
+      // 토큰 사용량: 숫자가 여섯 줄이라 늘 펼쳐 두면 화면을 다 먹는다. 접어 둔다.
+      '<details class="card kcard" id="tok-card"><summary class="ksum">'+
+        '<span class="card-t">토큰 사용량</span>'+
+        '<span class="svc-count" id="tok-count">확인 중…</span></summary>'+
         '<div class="card-m">오늘과 최근 7일. 로컬 모델은 무료로 셉니다.</div>'+
         '<div id="tok-body"><div class="empty" style="padding:14px 0">불러오는 중…</div></div>'+
-      '</div>'+
-      '<div class="card" id="svc-card">'+
-        '<div class="card-h svc-head"><div class="card-t">연결된 서비스</div>'+
-          '<span class="svc-count" id="svc-count">확인 중…</span></div>'+
-        '<div class="card-m">지금 실제로 통하는 것만 표시해요. 회색은 꺼졌거나 아직 연결 전입니다.</div>'+
+      '</details>'+
+      '<details class="card kcard" id="svc-card"><summary class="ksum">'+
+        '<span class="card-t">연결된 서비스</span>'+
+        '<span class="svc-count" id="svc-count">확인 중…</span></summary>'+
         '<div class="svc-grid" id="svc-grid"></div>'+
         '<div id="svc-meta" class="svc-meta"></div>'+
         '<div id="svc-fix"></div>'+
         '<button class="idea-refresh" onclick="loadServices()" style="margin-top:10px">'+
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>'+
           '다시 확인</button>'+
-      '</div>'+
+      '</details>'+
+
+      // ── 꾸미기: 카드 셋을 하나로 합쳐 세 줄로 ──
       setSec('꾸미기','테마와 화면')+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">디자인 테마</div></div>'+
-        '<div class="card-m">맥클 기본 스타일과 피클 스타일 중 원하는 테마를 고릅니다.</div>'+
-        '<div class="btn-row">'+
-          '<button class="btn '+(curSkin()==='pickle'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setSkin(\'pickle\')">피클 테마</button>'+
-          '<button class="btn '+(curSkin()==='maccle'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setSkin(\'maccle\')">맥클 테마</button>'+
+      '<div class="card" id="look-card">'+
+        '<div class="setrow">'+
+          '<div class="setrow-l">테마</div>'+
+          '<div class="seg">'+
+            '<button class="'+(curSkin()==='maccle'?'on':'')+'" onclick="setSkin(\'maccle\')">맥클</button>'+
+            '<button class="'+(curSkin()==='pickle'?'on':'')+'" onclick="setSkin(\'pickle\')">피클</button>'+
+          '</div>'+
+        '</div>'+
+        '<div class="setrow">'+
+          '<div class="setrow-l">밝기</div>'+
+          '<div class="seg">'+
+            '<button class="'+(curTheme()==='auto'?'on':'')+'" onclick="setTheme(\'auto\')">기기</button>'+
+            '<button class="'+(curTheme()==='light'?'on':'')+'" onclick="setTheme(\'light\')">밝게</button>'+
+            '<button class="'+(curTheme()==='dark'?'on':'')+'" onclick="setTheme(\'dark\')">어둡게</button>'+
+          '</div>'+
+        '</div>'+
+        '<div class="setrow">'+
+          '<div class="setrow-l">탭 위치</div>'+
+          '<div class="seg">'+
+            '<button class="'+(curTabPos()==='auto'?'on':'')+'" onclick="setTabPos(\'auto\')">자동</button>'+
+            '<button class="'+(curTabPos()==='bottom'?'on':'')+'" onclick="setTabPos(\'bottom\')">하단</button>'+
+            '<button class="'+(curTabPos()==='right'?'on':'')+'" onclick="setTabPos(\'right\')">오른쪽</button>'+
+          '</div>'+
         '</div>'+
       '</div>'+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">탭 위치</div></div>'+
-        '<div class="card-m">아이폰 듀오처럼 넓게 접히는 기기는 오른쪽 탭이 편합니다. 자동은 기기 폭을 보고 고릅니다.</div>'+
-        '<div class="btn-row">'+
-          '<button class="btn '+(curTabPos()==='auto'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTabPos(\'auto\')">자동</button>'+
-          '<button class="btn '+(curTabPos()==='bottom'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTabPos(\'bottom\')">하단</button>'+
-          '<button class="btn '+(curTabPos()==='right'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTabPos(\'right\')">오른쪽</button>'+
-        '</div>'+
-      '</div>'+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">화면</div></div>'+
-        '<div class="card-m">밝게 볼지 어둡게 볼지 고릅니다.</div>'+
-        '<div class="btn-row">'+
-          '<button class="btn '+(curTheme()==='auto'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'auto\')">기기 설정</button>'+
-          '<button class="btn '+(curTheme()==='light'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'light\')">밝게</button>'+
-          '<button class="btn '+(curTheme()==='dark'?'primary':'ghost')+'" style="margin-top:0;width:auto;flex:1" onclick="setTheme(\'dark\')">어둡게</button>'+
-        '</div>'+
-      '</div>'+
+
+      // ── AI와 알림 ──
       setSec('AI와 알림','두뇌·키·알림')+
-      '<div class="card" id="engine-card">'+
-        '<div class="card-h"><div class="card-t">두뇌</div>'+
-          '<span class="tag" id="engine-tag">확인 중…</span></div>'+
+      '<details class="card kcard" id="engine-card"><summary class="ksum">'+
+        '<span class="card-t">두뇌</span>'+
+        '<span class="tag" id="engine-tag">확인 중…</span></summary>'+
         '<div class="card-m">API(제미나이)로 돌릴지, 이 맥에 설치된 로컬 LLM으로 돌릴지 고릅니다.</div>'+
         '<div class="btn-row">'+
           '<button class="btn ghost" style="margin-top:0;width:auto;flex:1" id="eng-auto" onclick="setEngine(\'auto\')">자동</button>'+
@@ -5643,7 +5669,7 @@ function loadSettings(){
             '<div class="card-m dim" style="margin-top:8px">로컬 모델일 때만 이 내용이 들어갑니다. 짧을수록 빠릅니다. 비워 두면 자동 압축본을 씁니다.</div>'+
           '</div>'+
         '</div>'+
-      '</div>'+
+      '</details>'+
       (d.keyOk
         ? '<details class="card kcard"><summary class="ksum">'+
             '<span class="card-t">Gemini API 키</span>'+
@@ -5653,18 +5679,17 @@ function loadSettings(){
               '<input type="password" name="key" placeholder="AIza...">'+
               '<button class="btn primary">키 바꾸기</button>'+
             '</form></details>'
-        : '<div class="card">'+
-            '<div class="card-h"><div class="card-t">Gemini API 키</div>'+
-            '<span class="tag off">없음</span></div>'+
+        : '<details class="card kcard"><summary class="ksum">'+
+            '<span class="card-t">Gemini API 키</span>'+
+            '<span class="tag off">없음</span></summary>'+
             '<div class="card-m">일을 시키려면 키가 필요합니다. 맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
             '<form method="post" action="/key" class="field">'+
               '<input type="password" name="key" placeholder="AIza...">'+
               '<button class="btn primary">키 저장</button>'+
-            '</form>'+
-          '</div>')+
-      '<div class="card" id="line-card">'+
-        '<div class="card-h"><div class="card-t">라인 알림</div>'+
-          '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></div>'+
+            '</form></details>')+
+      '<details class="card kcard" id="line-card"><summary class="ksum">'+
+        '<span class="card-t">라인 알림</span>'+
+        '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></summary>'+
         '<div class="card-m">텔레그램으로 가는 알림을 라인으로도 받습니다. '+
           '공식 계정의 채널 액세스 토큰과 채널 시크릿을 넣고, 그 계정에 말을 걸면 받는 사람이 자동으로 등록됩니다. '+
           '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
@@ -5679,7 +5704,9 @@ function loadSettings(){
             :'아직 설정 전이에요.')+
         '</div>'+
         '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
-      '</div>'+
+      '</details>'+
+
+      // ── 관리 ──
       setSec('관리','업데이트·기록·게스트')+
       '<div class="card" id="upd-card">'+
         '<div class="card-h"><div class="card-t">맥클 업데이트</div>'+
@@ -5690,38 +5717,40 @@ function loadSettings(){
           '<button class="btn ghost" style="width:auto" onclick="updateCheck(true)">다시 확인</button>'+
         '</div>'+
       '</div>'+
-      setSec('연결과 보안','로그인·접속')+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
-        '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+
-        logins+
-      '</div>'+
-      '<div class="card" id="guest-card">'+
-        '<div class="card-h"><div class="card-t">게스트 체험</div>'+
-          '<span class="tag" id="guest-funnel-tag">확인 중…</span></div>'+
+      '<details class="card kcard" id="guest-card"><summary class="ksum">'+
+        '<span class="card-t">게스트 체험</span>'+
+        '<span class="tag" id="guest-funnel-tag">확인 중…</span></summary>'+
         '<div class="card-m">외부 사람이 잠깐 써 볼 링크를 만듭니다. 별도 폴더·별도 크롬으로 돌아서 내 데이터·로그인에는 손대지 못해요.</div>'+
         '<div id="guest-body"><div class="card-m dim">불러오는 중…</div></div>'+
-      '</div>'+
-      '<div class="card" id="sec-card">'+
-        '<div class="card-h"><div class="card-t">접속 보안</div></div>'+
+      '</details>'+
+      '<details class="card kcard" id="sec-card"><summary class="ksum">'+
+        '<span class="card-t">접속 보안</span><span class="tag">보기</span></summary>'+
         '<div class="card-m" id="sec-body">확인 중…</div>'+
-      '</div>'+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">자주 쓰는 절차</div></div>'+
+      '</details>'+
+      '<details class="card kcard"><summary class="ksum">'+
+        '<span class="card-t">자주 쓰는 절차</span><span class="tag">보기</span></summary>'+
         '<div class="card-m">사이트마다 요령을 적어 두면 맥클이 그 일을 할 때 참고합니다.</div>'+
         '<div id="skills-box"><div class="card-m dim">불러오는 중…</div></div>'+
         '<button class="btn ghost addbtn" style="margin-top:10px" onclick="skillForm()">+ 절차 추가</button>'+
-      '</div>'+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">대화 기록</div></div>'+
-        '<div class="card-m">'+d.msgCount+'개 메시지가 저장돼 있어요. 지워도 기억은 남고, 지운 대화는 사본으로 남겨 둡니다.</div>'+
-        '<div class="btn-row"><button class="btn danger" onclick="clearChat()">대화 기록 지우기</button></div>'+
-      '</div>'+
+      '</details>'+
       '<details class="card kcard" id="shot-card"><summary class="ksum">'+
         '<span class="card-t">맥클 화면</span><span class="tag">보기</span></summary>'+
         '<div class="card-m">에이전트가 조작하는 크롬 탭만 보입니다. 직접 연 탭은 건드리지 않아요.</div>'+
         '<img id="shot-img" alt="맥클 화면 미리보기" src="/shot.png?t='+Date.now()+'" class="shot" style="margin:12px 0 16px">'+
-      '</details>';
+      '</details>'+
+
+      // ── 연결과 보안 ──
+      setSec('연결과 보안','로그인·기록')+
+      '<details class="card kcard"><summary class="ksum">'+
+        '<span class="card-t">저장된 로그인</span><span class="svc-count">'+d.logins.length+'개</span></summary>'+
+        '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+
+        logins+
+      '</details>'+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">대화 기록</div></div>'+
+        '<div class="card-m">'+d.msgCount+'개 메시지가 저장돼 있어요. 지워도 기억은 남고, 지운 대화는 사본으로 남겨 둡니다.</div>'+
+        '<div class="btn-row"><button class="btn danger" onclick="clearChat()">대화 기록 지우기</button></div>'+
+      '</div>';
     renderUpdate(d.update||null);   // 화면을 그린 뒤에 불러야 카드가 있다
     loadSkills();
     loadSecurity();
