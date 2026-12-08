@@ -3098,6 +3098,9 @@ function renderChunk(list, bottom){
   const anchor=bottom?null:(HIST_TOP?HIST_TOP.nextSibling:log.firstChild);
   let prevDay=null;
   if(!bottom && anchor && anchor.classList && anchor.classList.contains('daysep')) prevDay=anchor.textContent;
+  // ★ anchor 가 날짜 구분선이면 그 날짜부터 이어진다. 이걸 lastDay 에 넣지 않으면
+  //   같은 날짜 구분선이 두 번 찍힌다("어제 | 어제", 2026-12-08 발견).
+  if(prevDay) lastDay=prevDay;
   list.forEach(m=>{
     // 아직 끝나지 않은 작업의 '생각 중…' 기록은 일반 말풍선으로 그리지 않는다.
     // 그리면 진행 카드와 겹쳐 '생각 중' 말풍선이 두 개로 보인다.
@@ -3141,6 +3144,20 @@ function renderChunk(list, bottom){
   if(bottom) log.appendChild(frag);
   else if(anchor) log.insertBefore(frag, anchor);
   else log.appendChild(frag);
+  dedupeDaysep();
+}
+/* 같은 날짜 구분선이 붙어 있으면 하나만 남긴다.
+   부분 렌더(위로 더 불러오기)에서 경계가 겹치면 "어제 | 어제"가 된다.
+   앞 행과 비교하는 대신, 그려진 전체를 훑어 다시 계산한다. */
+function dedupeDaysep(){
+  const kids=Array.from(log.children);
+  for(let i=1;i<kids.length;i++){
+    const a=kids[i-1], b=kids[i];
+    if(!a.classList || !b.classList) continue;
+    if(a.classList.contains('daysep') && b.classList.contains('daysep')){
+      if((a.textContent||'')===(b.textContent||'')) a.remove();
+    }
+  }
 }
 function updateLoadMore(){
   if(!HIST_TOP) return;
@@ -7230,19 +7247,51 @@ def api_update_progress():
                          "state": _update_state(force=True)})
 
 
+# 키체인 조회는 0.16초씩 걸린다. 설정 탭을 열 때마다 그러면 체감이 느리다.
+# 로그인 목록은 자주 바뀌지 않으므로 60초 캐시한다(저장·삭제 때 비운다).
+_LOGINS_CACHE = {"at": 0.0, "val": None}
+
+
+def _logins_cached():
+    import time as _t
+    now = _t.time()
+    if _LOGINS_CACHE["val"] is not None and now - _LOGINS_CACHE["at"] < 60:
+        return _LOGINS_CACHE["val"]
+    val = []
+    try:
+        for it in secure_store.list_services():
+            if it.get("service"):
+                val.append({"service": it["service"], "account": it.get("account", "")})
+    except Exception:
+        val = []
+    _LOGINS_CACHE.update({"at": now, "val": val})
+    return val
+
+
+def _msg_count():
+    """메시지 수만 센다. read_messages(99999)는 전체를 파싱해 느려진다."""
+    try:
+        f = store.MSG
+        n = 0
+        with open(f, "rb") as fh:
+            for ln in fh:
+                if ln.strip():
+                    n += 1
+        return n
+    except Exception:
+        return 0
+
+
 @app.get("/api/settings")
 def api_settings():
-    logins = []
-    for it in secure_store.list_services():
-        if it.get("service"):
-            logins.append({"service": it["service"], "account": it.get("account", "")})
+    logins = _logins_cached()
     try:
         import notify as _nf
         _lt = bool(_nf.line_token())
         _lu = bool(_nf.line_user_id())
     except Exception:
         _lt = _lu = False
-    return {"keyOk": has_key(), "msgCount": len(store.read_messages(99999)),
+    return {"keyOk": has_key(), "msgCount": _msg_count(),
             "logins": logins,
             "line": {"token": _lt, "user": _lu, "ready": _lt and _lu},
             "update": _update_state()}
@@ -7253,6 +7302,7 @@ def api_cred(service: str = Form(...), username: str = Form(default=""),
              password: str = Form(...)):
     svc = "".join(c for c in service.strip().lower() if c.isalnum() or c in "-_.")
     ok = secure_store.save(svc, username.strip(), password)
+    _LOGINS_CACHE.update({"at": 0.0, "val": None})
     mail_info = None
     try:
         import mailclient
@@ -7312,7 +7362,9 @@ def api_cred_skip(service: str = Form(...)):
 
 @app.post("/api/cred/delete")
 def api_cred_delete(service: str = Form(...), account: str = Form(default="")):
-    return JSONResponse({"ok": secure_store.delete(service, account or None)})
+    okd = secure_store.delete(service, account or None)
+    _LOGINS_CACHE.update({"at": 0.0, "val": None})
+    return JSONResponse({"ok": okd})
 
 
 @app.post("/api/upload")

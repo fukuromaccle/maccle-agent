@@ -2612,6 +2612,9 @@ function renderChunk(list, bottom){
   const anchor=bottom?null:(HIST_TOP?HIST_TOP.nextSibling:log.firstChild);
   let prevDay=null;
   if(!bottom && anchor && anchor.classList && anchor.classList.contains('daysep')) prevDay=anchor.textContent;
+  // ★ anchor 가 날짜 구분선이면 그 날짜부터 이어진다. 이걸 lastDay 에 넣지 않으면
+  //   같은 날짜 구분선이 두 번 찍힌다("어제 | 어제", 2026-12-08 발견).
+  if(prevDay) lastDay=prevDay;
   list.forEach(m=>{
     // 아직 끝나지 않은 작업의 '생각 중…' 기록은 일반 말풍선으로 그리지 않는다.
     // 그리면 진행 카드와 겹쳐 '생각 중' 말풍선이 두 개로 보인다.
@@ -2655,6 +2658,20 @@ function renderChunk(list, bottom){
   if(bottom) log.appendChild(frag);
   else if(anchor) log.insertBefore(frag, anchor);
   else log.appendChild(frag);
+  dedupeDaysep();
+}
+/* 같은 날짜 구분선이 붙어 있으면 하나만 남긴다.
+   부분 렌더(위로 더 불러오기)에서 경계가 겹치면 "어제 | 어제"가 된다.
+   앞 행과 비교하는 대신, 그려진 전체를 훑어 다시 계산한다. */
+function dedupeDaysep(){
+  const kids=Array.from(log.children);
+  for(let i=1;i<kids.length;i++){
+    const a=kids[i-1], b=kids[i];
+    if(!a.classList || !b.classList) continue;
+    if(a.classList.contains('daysep') && b.classList.contains('daysep')){
+      if((a.textContent||'')===(b.textContent||'')) a.remove();
+    }
+  }
 }
 function updateLoadMore(){
   if(!HIST_TOP) return;
