@@ -211,6 +211,12 @@ say "5/6 처음 화면 만들기"
 cd "$AG/app" && "$PY" build_ui.py >/dev/null 2>&1 || say "    (build_ui 생략)"
 
 say "6/6 확인"
+# 설치한 커밋을 적어 둔다 — 설정 탭 「맥클 업데이트」가 이 값과 GitHub 최신을 비교한다.
+mkdir -p "$AG/state"
+if [ -d "$HERE/.git" ]; then
+  git -C "$HERE" rev-parse --short=12 HEAD 2>/dev/null | tr -d '\n' > "$AG/state/installed_commit" || true
+fi
+[ -s "$AG/state/installed_commit" ] && say "    설치 커밋 $(cat "$AG/state/installed_commit")"
 sleep 6
 curl -s -o /dev/null -w "    웹 콘솔 http://127.0.0.1:$PORT → %{http_code}\n" --max-time 8 "http://127.0.0.1:$PORT/" || true
 curl -s --max-time 5 "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1 \
