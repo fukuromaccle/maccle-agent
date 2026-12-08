@@ -550,30 +550,31 @@ def generate(force=False) -> dict:
         "generationConfig": {"temperature": 0.7, "maxOutputTokens": 3000},
     }
     txt = None
-    # ★1순위는 로컬 26B (2026-12-09 사용자 지시).
-    #   제안 재료에는 개인 기억·대화가 들어간다. 프라이버시를 위해 로컬을 먼저 쓴다.
-    #   (2026-12-08 에 API 우선으로 바꿨다가, 개인정보가 밖으로 나가는 쪽이라 되돌림)
-    try:
-        txt = _gen_local(prompt)
-    except Exception:
-        txt = None
-    # 2순위(폴백): 로컬이 죽었거나 타임아웃이면 가장 싼 API(nano).
-    #   예전 폴백은 flash-lite 였는데, 새 5계층의 nano 로 내린다.
-    if not txt and key:
+    # ★1순위는 유료 Gemini API 의 lite 계층 (2026-12-09 사용자 지시로 복원).
+    #   앞서 프라이버시 때문에 피한 건 '학습에 쓰이는 무료 티어'(gemma-4-31b-it)였고,
+    #   일반 채팅에 이미 쓰는 유료 API 는 괜찮다. 월 비용도 500원 수준.
+    #   2순위(폴백)만 로컬 26B — API 가 죽었거나 타임아웃일 때.
+    if key:
         try:
             with httpx.Client(timeout=120) as c:
-                r = c.post(f"{GEMINI_BASE}/{_cfg.model_nano()}:generateContent",
+                r = c.post(f"{GEMINI_BASE}/{_cfg.model_lite()}:generateContent",
                            params={"key": key}, json=payload)
             if r.status_code == 200:
                 _j = r.json()
                 try:
                     import telemetry
-                    telemetry.log_gemini(_j, _cfg.model_nano(), caller="ideas")
+                    telemetry.log_gemini(_j, _cfg.model_lite(), caller="ideas")
                 except Exception:
                     pass
                 cand = (_j.get("candidates") or [{}])[0]
                 txt = "".join(p.get("text", "") for p in
                               ((cand.get("content") or {}).get("parts") or []))
+        except Exception:
+            txt = None
+    # 2순위(폴백): 유료 API 가 실패·타임아웃이면 로컬 26B(무료).
+    if not txt:
+        try:
+            txt = _gen_local(prompt)
         except Exception:
             txt = None
     if not txt:

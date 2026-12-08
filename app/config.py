@@ -92,8 +92,10 @@ def engine_dict():
 TIER_DEFAULTS = {
     "local": "gemma4:26b-a4b-it-qat",   # ollama, $0
     # ※ gemini-2.5-flash-lite 는 2026-12-09 실호출 404(신규 사용자 차단).
-    #   API 가 안내한 대체 모델이 3.5-flash-lite 라 그쪽을 기본으로 쓴다.
-    "nano": "gemini-3.5-flash-lite",    # $0.10 / $0.40
+    #   대체로 3.5-flash-lite 를 먼저 넣었는데, 3.1-flash-lite($0.25/$1.50)보다
+    #   비싸서($0.30/$2.50) nano 가 lite 보다 비싸지는 역전이 생겼다.
+    #   nano 는 '가장 싼 계층'이어야 하므로 3.1-flash-lite 로 통일(2026-12-09 사용자 지시).
+    "nano": "gemini-3.1-flash-lite",    # $0.25 / $1.50
     "lite": "gemini-3.1-flash-lite",    # $0.25 / $1.50
     "main": "",                          # engine.json apiModel 또는 MACCLE_MODEL
     "pro": "gemini-4-hydrogen",         # $1.50 / $7.50
