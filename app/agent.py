@@ -153,7 +153,9 @@ EXTRACT_JS = r"""
       item.selected = el.selectedIndex >= 0 && el.options[el.selectedIndex] ? (el.options[el.selectedIndex].text || '').trim() : '';
     }
     out.push(item);
-    if (out.length >= 140) break;
+    // 140 → 80 (2026-12-08). 화면 요소 목록이 스텝당 입력의 큰 몫이었다.
+    // 뷰포트 안 가시 요소만 담으므로 80개면 실제로 누를 만한 것은 거의 다 들어온다.
+    if (out.length >= 80) break;
   }
   return out;
 }
@@ -248,7 +250,7 @@ def observe(page):
         text = page.inner_text("body")
     except Exception:
         text = ""
-    text = re.sub(r"\n{3,}", "\n\n", text)[:4000]
+    text = re.sub(r"\n{3,}", "\n\n", text)[:2500]
     return els, shot, text
 
 
@@ -821,14 +823,23 @@ GUEST_TOOLS = [{
 GUEST_BLOCKED = ()
 
 
-def prune_contents(contents, keep_recent=2):
+def prune_contents(contents, keep_recent=2, step=None, every=4):
     """오래된 브라우저 관찰(스크린샷·긴 화면 글자)을 덜어낸다.
 
     매 스텝 화면을 통째로 대화에 쌓으면 입력 토큰이 O(N^2) 로 는다.
     가장 최근 관찰 몇 개만 남기고, 그 이전 inline_data 는 지우고
     긴 텍스트는 한 줄 스텁으로 바꾼다. 사용자가 보낸 사진은 건드리지 않는다.
+
+    **배치(주기) 프루닝** — 2026-12-08 도입.
+    예전엔 매 스텝 앞부분을 고쳐서 contents 접두사가 매 턴 달라졌고,
+    그 때문에 Gemini 암묵적 캐시가 매번 깨졌다(작업별 적중률 33%~87% 양극화).
+    이제 step 을 주면 `every` 스텝마다 한 번만 정리하고, 그 사이에는
+    contents 를 바이트 단위로 건드리지 않아 접두사가 그대로 유지된다.
+    step 이 없으면(재개 저장 등) 예전처럼 매번 정리한다.
     """
     if not contents:
+        return contents
+    if step is not None and every > 0 and (step % every) != 0:
         return contents
     # 화면 관찰이 담긴 user 턴의 위치를 뒤에서부터 센다.
     obs_idx = []
@@ -861,16 +872,32 @@ def prune_contents(contents, keep_recent=2):
     return contents
 
 
+# 모델별 내부 추론(thoughts) 상한. 없으면 thinkingConfig 를 넣지 않는다.
+THINKING_BUDGET = {
+    "gemini-3.8-flash": 512,
+}
+
+
 def gemini_call(model, contents, sys_prompt=SYSTEM, tools=None,
                 caller="agent", job_id=None, step=None):
     key = gemini_key()
     if not key:
         raise RuntimeError("Gemini API 키가 없습니다. 웹 콘솔 /key 에서 등록하세요.")
+    gen = {"temperature": 0.15, "maxOutputTokens": 2048}
+    # 내부 추론(thoughts)이 출력의 61%를 차지한다(2026-12-08 실측).
+    # 모델별 상한을 건다. 단 상한값은 모델마다 다르게 받는다:
+    #   gemini-3.8-flash      : 512 를 받는다(200). 0 도 되지만 사고를 완전히 끄면
+    #                           도구 선택이 흔들려 상한만 건다.
+    #   gemini-3.5-flash-lite : budget 0 은 400 INVALID_ARGUMENT(실측). 게다가 이 모델은
+    #                           기록상 thoughts 가 늘 0 이라 넣을 이유가 없다 → 넣지 않는다.
+    _tb = THINKING_BUDGET.get(model)
+    if _tb is not None:
+        gen["thinkingConfig"] = {"thinkingBudget": _tb}
     payload = {
         "contents": contents,
         "tools": tools or TOOLS,
         "systemInstruction": {"parts": [{"text": sys_prompt}]},
-        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+        "generationConfig": gen,
     }
     # 429(한도)·5xx(일시 장애)는 잠깐 기다렸다 다시 부른다. 두 번까지.
     last = None
@@ -891,6 +918,11 @@ def gemini_call(model, contents, sys_prompt=SYSTEM, tools=None,
         if r.status_code in (429, 500, 502, 503, 504):
             last = f"Gemini {r.status_code}: {r.text[:200]}"
             time.sleep(2 + attempt * 3)
+            continue
+        # thinkingConfig 를 이 모델이 안 받으면 한 번만 빼고 재시도한다.
+        if (r.status_code == 400 and "thinkingConfig" in payload["generationConfig"]):
+            payload["generationConfig"].pop("thinkingConfig", None)
+            last = f"Gemini 400(thinkingConfig 제거 후 재시도): {r.text[:160]}"
             continue
         raise RuntimeError(f"Gemini {r.status_code}: {r.text[:300]}")
     raise RuntimeError(last or "Gemini 호출 실패")
@@ -929,7 +961,7 @@ OLLAMA_TOOLS = [{"type": "function", "function": t} for t in TOOL_DECLS]
 OLLAMA_TOOLS_SHORT = [{"type": "function", "function": t} for t in local_tools(TOOL_DECLS)]
 
 
-def ollama_call(model, messages):
+def ollama_call(model, messages, job_id=None, step=None):
     """로컬 모델 호출.
 
     로컬 모델은 처음 부를 때 모델을 메모리에 올리는 데만 수 분이 걸린다.
@@ -950,7 +982,8 @@ def ollama_call(model, messages):
                 })
                 r.raise_for_status()
                 data = r.json()
-                telemetry.log_local(data, model, caller="agent")
+                telemetry.log_local(data, model, caller="agent",
+                                    job_id=job_id, step=step)
                 return data
         except (httpx.ReadTimeout, httpx.ConnectTimeout) as e:
             last = e
@@ -1450,6 +1483,9 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
     _BROWSER_TOOLS = {"goto", "click", "type", "scroll", "observe_screen",
                       "press", "back", "select_option", "upload"}
     _local_fails = [0]
+    # 중간 티어(flash-lite)에서 시작한 작업이 막히면 메인으로 승격한다(2026-12-08).
+    _is_lite = ("flash-lite" in (model or ""))
+    _lite_fails = [0]
     _map_finds = [0]
     DYN_PREFIX = [""]     # gemini 전용: 작업마다 달라지는 정보(첫 user 메시지 앞에 붙인다)
 
@@ -1555,6 +1591,12 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
         same_view = 0
         repeat_sig = None     # 같은 도구·같은 인자 반복 감지
         repeat_n = 0
+        # 정체(진전 없음) 감지 — 2026-12-08.
+        # TOP 작업들이 max_steps(20~22)까지 헛돌며 토큰을 태웠다.
+        # 같은 (URL·화면 글자)가 4스텝 연속 그대로면 진전이 없다고 보고 멈춘다.
+        still_sig = None
+        still_n = 0
+        stuck_why = [""]
         start_step = 1
         _obs_warned = [False]
         _textonly_n = [0]
@@ -1618,10 +1660,24 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 else:
                     same_view = 0
                     last_view = view_key
+                # 진전 없음 판정: URL + 화면 글자 해시가 그대로인 스텝이 이어지는지
+                _fp = (page.url, hash((text or "")[:600]))
+                if _fp == still_sig:
+                    still_n += 1
+                else:
+                    still_sig, still_n = _fp, 0
+                if still_n >= 4 and step < max_steps:
+                    stuck_why[0] = (
+                        f"같은 화면({page.url})이 {still_n + 1}스텝 동안 그대로였습니다. "
+                        "로그인·보안문자·버튼 미반응 중 하나로 보입니다.")
+                    emit("log", text="진전이 없어 멈춥니다: " + stuck_why[0][:80])
+                    emit("step", tool="stuck", label="진전 없음 — 멈춤",
+                         args={"why": stuck_why[0][:120]}, n=step)
+                    break
 
             hist_txt = "\n".join(history[-14:]) or "(없음)"
             if browser_active:
-                _screen = (f"화면 글자(요약):\n{text[:1500]}\n\n"
+                _screen = (f"화면 글자(요약):\n{text[:900]}\n\n"
                            f"누를 수 있는 요소:\n{element_lines(els)}\n\n")
             else:
                 # 화면을 아직 보지 않았다. 브라우저가 필요하면 observe_screen 을 부른다.
@@ -1673,7 +1729,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                         parts.extend(attach_parts)
                         attach_sent[0] = True
                     contents.append({"role": "user", "parts": parts})
-                    resp = gemini_call(model, prune_contents(contents),
+                    resp = gemini_call(model, prune_contents(contents, step=step),
                                        sys_prompt,
                                        tools=(GUEST_TOOLS if restricted else TOOLS),
                                        caller=("guest" if restricted else "agent"),
@@ -1701,7 +1757,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     name, args = call.get("name"), (call.get("args") or {})
                 else:
                     messages.append({"role": "user", "content": prompt})
-                    resp = ollama_call(model, messages)
+                    resp = ollama_call(model, messages, job_id=job_id, step=step)
                     m = resp.get("message", {})
                     tcs = m.get("tool_calls") or []
                     if not tcs:
@@ -2508,9 +2564,14 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     label = {"click": "누름", "type": "입력", "goto": "이동",
                              "scroll": "스크롤", "back": "뒤로"}.get(name, name)
                     history.append(f"{label} {argdesc} -> {obs[:60]}")
+                    _lite_fails[0] = 0
                 except Exception as e:
                     obs = f"오류: {type(e).__name__}: {e}"
                     history.append(f"{name} {json.dumps(args, ensure_ascii=False)[:40]} -> 실패")
+                    if _is_lite:
+                        _lite_fails[0] += 1
+                        if _lite_fails[0] >= 2:
+                            raise Escalate("중간 모델로 도구 호출이 두 번 실패")
 
             # 이동·클릭 뒤 실제로 차단 페이지가 떴는지 확인한다
             if name in ("goto", "click"):
@@ -2519,6 +2580,19 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     after_text = page.inner_text("body")[:2000]
                 except Exception:
                     after_text = ""
+                # 중간 모델이 캡차나 비밀번호 입력 화면을 만나면 메인으로 넘긴다.
+                # '로그인'이라는 글자만으로는 판정하지 않는다 — 거의 모든 사이트
+                # 상단에 로그인 링크가 있어서 정상 페이지까지 승격돼 버린다.
+                if _is_lite:
+                    _need_main = any(k in after_text for k in
+                                     ("보안문자", "자동입력 방지", "captcha"))
+                    if not _need_main:
+                        try:
+                            _need_main = bool(page.query_selector("input[type=password]"))
+                        except Exception:
+                            _need_main = False
+                    if _need_main:
+                        raise Escalate("중간 모델 작업 중 캡차·비밀번호 화면을 만남")
                 if is_blocked(after_text):
                     msg = ("이 사이트가 자동 접속을 차단했습니다(403 Access Denied). "
                            "차단을 우회하지는 않겠습니다.\n"
@@ -2540,9 +2614,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             _ask = ("지금까지 확인한 내용만으로 사용자의 요청에 답을 써라. "
                     "더 알아보지 말고, 모르는 부분은 모른다고 밝혀라. "
                     "확인한 장소 이름에는 지도 링크를 걸어라.")
+            if stuck_why[0]:
+                _ask += ("\n\n(참고: " + stuck_why[0] +
+                         " 화면이 더 진행되지 않아 여기서 멈췄다. "
+                         "사용자가 직접 처리해야 할 일이 있으면 그렇게 알려라.)")
             if use_gemini:
                 contents.append({"role": "user", "parts": [{"text": _ask}]})
-                resp = gemini_call(model, prune_contents(contents), sys_prompt,
+                resp = gemini_call(model, prune_contents(contents, step=max_steps + 1), sys_prompt,
                                    tools=TOOLS, caller="agent", job_id=job_id,
                                    step=max_steps + 1)
                 cand = (resp.get("candidates") or [{}])[0]
@@ -2550,7 +2628,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                   ((cand.get("content") or {}).get("parts") or [])).strip()
             else:
                 messages.append({"role": "user", "content": _ask})
-                resp = ollama_call(model, messages)
+                resp = ollama_call(model, messages, job_id=job_id, step=max_steps + 1)
                 salvage = ((resp.get("message") or {}).get("content") or "").strip()
         except Exception as e:
             emit("log", text="마무리 답을 쓰지 못했습니다(%s)" % type(e).__name__)
@@ -2558,7 +2636,8 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
         if salvage and len(salvage) > 40:
             answer = salvage
         else:
-            answer = ("⚠️ 끝까지 확인하지 못했어요. 단계 한도에 걸렸습니다.\n"
+            answer = ("⚠️ " + (stuck_why[0] + "\n" if stuck_why[0] else "") +
+                      "끝까지 확인하지 못했어요. 단계 한도에 걸렸습니다.\n"
                       "지금까지 한 일:\n" + seen + "\n\n"
                       "다시 시키시면 이어서 하거나, 조건을 좁혀 주시면 더 빨리 됩니다.")
         emit("done", answer=answer)

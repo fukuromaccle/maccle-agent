@@ -189,7 +189,9 @@ def _run_guest(token, goal):
     answer = ""
     try:
         with _run_lock:
-            answer = agent.run(goal, model=_cfg.model_lite(), max_steps=18, restricted=True)
+            answer = agent.run(goal, model=_cfg.model_lite(), max_steps=18,
+                               restricted=True,
+                               job_id="guest-" + time.strftime("%m%d%H%M%S"))
     except agent.Paused as p:
         # 로그인 정보·사람 확인이 필요하다. 게스트 화면에 안내 카드를 띄운다.
         payload = p.payload or {}

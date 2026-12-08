@@ -208,8 +208,12 @@ def run_job(job_path: Path):
                 import router as _router
                 _m, _route_reason = _router.decide(
                     goal, has_files=bool(data.get("images")), engine=_engine)
-                model = (_cfg.model_local() if _m == "local"
-                         else (_engine.get("apiModel") or _cfg.model_main()))
+                if _m == "local":
+                    model = _cfg.model_local()
+                elif _m == "lite":
+                    model = _cfg.model_lite()
+                else:
+                    model = _engine.get("apiModel") or _cfg.model_main()
                 log(f"라우팅 {job_id}: {_m} ({_route_reason}) → {model}")
             except Exception:
                 model = _cfg.model_main()

@@ -34,7 +34,10 @@ def run_one(name, goal, steps):
     t0 = time.time()
     events = []
     try:
+        # 회귀 실행도 job_id 를 남긴다. 안 남기면 token_usage 에 빈 값이 쌓여
+        # 실제 사용자 작업과 구분이 안 된다(2026-12-08: 116건이 이 경로였다).
         ans = agent.run(goal, "gemini-3.8-flash", steps,
+                        job_id="regress-" + name[:12],
                         progress=lambda e: events.append(e))
         ok = bool(ans) and "⚠️" not in (ans or "")[:4]
         return {"name": name, "goal": goal, "ok": ok, "sec": round(time.time() - t0, 1),

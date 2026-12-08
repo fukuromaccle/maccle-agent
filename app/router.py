@@ -37,13 +37,32 @@ _SIMPLE = re.compile(r"^(네|예|아니|아니요|응|웅|고마워|고맙습니
 
 SHORT_LIMIT = 30
 
+# 짧은 산수 — 26B 로컬이 "1+5는?" 에 "60" 이라 답한 전례가 있어 중간 티어로 보낸다.
+_ARITH = re.compile(r"^\s*[-+*/()\d\s.]+\s*(는|은|이|가)?\s*\??\s*(얼마|뭐야|뭔가요)?\s*\??\s*$")
+
 
 def _has_any(text, words):
     return any(w in text for w in words)
 
 
+# 중간 티어(flash-lite) 신호 — 인증·결제·폼 작성이 없는 단순 정보 작업.
+# 2026-12-08: 로컬 → 중간 → 메인 3단. 26B 는 "1+5는?" 에 "60" 이라 답한 전례가 있어
+# 계산·검색은 로컬로 보내지 않는다.
+LITE_WORDS = (
+    "번역", "요약", "정리해", "알려줘", "알려 줘", "뭐야", "무엇", "언제", "얼마",
+    "계산", "더해", "빼", "곱", "제목",
+)
+# 반드시 메인으로 — 인증·결제·신청·문서 생성
+MAIN_WORDS = (
+    "로그인", "인증", "공동인증", "간편인증", "본인인증", "결제", "구매", "주문",
+    "신청", "제출", "예약해", "예매", "전자소송", "실손", "민원", "홈택스",
+    "정부24", "고용24", "건보", "카드", "송금", "이체",
+    "만들어", "작성해", "문서", "보고서", "발표", "미니앱",
+)
+
+
 def decide(goal, has_files=False, engine=None):
-    """(mode, reason) 를 돌려준다. mode 는 'local' 또는 'api'.
+    """(mode, reason) 를 돌려준다. mode 는 'local' | 'lite' | 'api'.
 
     engine 은 engine.json 내용(dict). mode 가 'api'/'local' 로 고정돼 있으면
     라우팅하지 않고 그 값을 따른다.
@@ -62,7 +81,12 @@ def decide(goal, has_files=False, engine=None):
     # 지난 대화까지 붙은 목표는 앞부분(이번에 시킨 말)만 본다
     head = g.split("[앞선 대화]")[0].strip()
 
+    if _has_any(head, MAIN_WORDS):
+        return "api", "인증·결제·신청·문서 생성"
     if _has_any(head, WEB_WORDS):
+        # 단순 조회·읽기·번역·요약이면 중간 티어로 내린다.
+        if _has_any(head, LITE_WORDS):
+            return "lite", "단순 웹 조회·요약"
         return "api", "웹·브라우저가 필요"
     if "예약" in head and "내 예약" not in head:
         return "api", "예약은 판단이 필요"
@@ -70,6 +94,11 @@ def decide(goal, has_files=False, engine=None):
         return "local", "짧은 답장"
     if _has_any(head, LOCAL_TOOL_WORDS):
         return "local", "비브라우저 로컬 도구"
+    # 짧은 산수·번역·요약은 중간 티어(로컬은 계산을 틀린 전례가 있다)
+    if _ARITH.match(head) and any(ch.isdigit() for ch in head):
+        return "lite", "짧은 계산"
+    if _has_any(head, LITE_WORDS) and len(head) <= 80:
+        return "lite", "짧은 질의·계산"
     # '30자 이하면 로컬' 규칙은 없앴다.
     # 2026-12-07 실측: "1+5는?" 이 로컬로 가서 26B 가 "60" 이라고 답했다.
     # 짧다고 쉬운 질문이 아니므로, 확실한 신호(짧은 답장·비브라우저 도구)만 로컬.
