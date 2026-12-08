@@ -42,6 +42,27 @@ if [ -z "$latest" ]; then
   exit 1
 fi
 
+# 설치된 커밋이 언제 올라온 것인지도 GitHub 에서 본다.
+#   예전엔 설치 시각(version.json 의 at)을 보여 줘서, 같은 커밋인데
+#   '설치 22:34 · 최신 22:23' 처럼 달라 보였다(2026-12-08 지적).
+#   두 값을 같은 뜻(그 버전이 올라온 시각)으로 맞춘다.
+cur_at=""
+if [ -n "$cur" ]; then
+  if [ "$cur" = "$latest" ]; then
+    cur_at="$latest_at"
+  else
+    cj=$(curl -sS -m 12 "https://api.github.com/repos/$REPO/commits/$cur" 2>/dev/null || true)
+    if [ -n "$cj" ]; then
+      cur_at=$(printf '%s' "$cj" | /usr/bin/python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+print(((d.get("commit") or {}).get("committer") or {}).get("date") or "")
+' 2>/dev/null)
+    fi
+  fi
+fi
+
 if [ -z "$cur" ]; then
   state="unknown"
 elif [ "$cur" = "$latest" ]; then
@@ -51,8 +72,8 @@ else
 fi
 
 if [ "$JSON" = 1 ]; then
-  printf '{"ok":true,"state":"%s","installed":"%s","latest":"%s","message":"%s","at":"%s"}\n' \
-    "$state" "$cur" "$latest" "$latest_msg" "$latest_at"
+  printf '{"ok":true,"state":"%s","installed":"%s","installed_at":"%s","latest":"%s","message":"%s","at":"%s"}\n' \
+    "$state" "$cur" "$cur_at" "$latest" "$latest_msg" "$latest_at"
   exit 0
 fi
 

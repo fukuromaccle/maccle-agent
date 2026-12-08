@@ -2121,6 +2121,7 @@ html[data-skin="pickle"] #tabbar button{font-size:11.5px;width:60px;height:56px}
   background:var(--chip,#f0efec);padding:1px 6px;border-radius:5px;font-weight:600}
 .upd-d{color:var(--ink-3,#8a8a8a);font-size:12px;white-space:nowrap}
 .upd-note{color:var(--ink-3,#8a8a8a);font-size:12.5px;line-height:1.55}
+.upd-dep{color:var(--ink-3,#8a8a8a);font-size:11.5px;line-height:1.5;margin-top:4px;opacity:.8}
 </style>
 </head>
 <body>
@@ -5315,32 +5316,31 @@ function renderUpdate(u){
   if(!body||!tag||!btn) return;
   if(!u){ body.textContent='업데이트 정보를 받지 못했어요.'; return; }
   const inst=(u.installed||'모름'), lat=(u.latest||'?');
-  /* 커밋 해시만 보이면 어느 게 언제 것인지 알 수 없다. 날짜를 옆에 붙인다.
-     GitHub 커밋 시각(u.at, ISO·UTC)은 기기 시간대로, 설치 시각
-     (u.installed_at, 슬롯 version.json 의 로컬 시각)은 그대로 보여 준다. */
+  /* 날짜는 '그 버전이 GitHub 에 올라온 시각'으로 통일한다.
+     예전엔 설치본에만 '이 맥에 들어온 시각'을 붙여, 같은 커밋인데
+     22:34 / 22:23 처럼 달라 보였다(2026-12-08 지적).
+     같은 커밋이면 한 줄로 합쳐 헷갈릴 일을 없앤다. */
   const latWhen=updWhen(u.at);
   const instWhen=updWhen(u.installed_at);
-  const rows=
-    '<div class="upd-rows">'+
-      '<div class="upd-row">'+
-        '<span class="upd-k">설치된 버전</span>'+
-        '<span class="upd-v"><b>'+esc(inst)+'</b>'+
-          (instWhen?'<span class="upd-d">'+esc(instWhen)+'</span>':'')+'</span>'+
-      '</div>'+
-      '<div class="upd-row">'+
-        '<span class="upd-k">GitHub 최신</span>'+
-        '<span class="upd-v"><b>'+esc(lat)+'</b>'+
-          (latWhen?'<span class="upd-d">'+esc(latWhen)+'</span>':'')+'</span>'+
-      '</div>'+
-    '</div>';
+  const depWhen=updWhen(u.deployed_at);
+  const same=(inst===lat);
+  const row=(k,v,when)=>'<div class="upd-row"><span class="upd-k">'+k+'</span>'+
+      '<span class="upd-v"><b>'+esc(v)+'</b>'+
+      (when?'<span class="upd-d">'+esc(when)+'</span>':'')+'</span></div>';
+  const rows= same
+    ? '<div class="upd-rows">'+row('지금 쓰는 버전', inst, instWhen||latWhen)+'</div>'
+    : '<div class="upd-rows">'+row('설치된 버전', inst, instWhen)+row('GitHub 최신', lat, latWhen)+'</div>';
+  /* 같은 커밋이면 '설치된 시각'은 부가 정보로만 조용히 덧붙인다. */
+  const depNote=(same&&depWhen&&depWhen!==(instWhen||latWhen))
+    ? '<div class="upd-dep">이 맥에는 '+esc(depWhen)+' 에 들어왔어요.</div>' : '';
   if(u.state==='current'){
     tag.textContent='최신'; tag.className='tag on';
-    body.innerHTML=rows+'<div class="upd-note">두 버전이 같아요. 최신입니다.</div>';
+    body.innerHTML=rows+'<div class="upd-note">최신입니다.</div>'+depNote;
     btn.disabled=true; btn.textContent='최신';
   }else if(u.state==='behind'){
     tag.textContent='업데이트 있음'; tag.className='tag off';
     body.innerHTML=rows+
-      '<div class="upd-note">'+(u.message?esc(u.message):'새 버전이 올라왔어요.')+'</div>';
+      '<div class="upd-note">'+(u.message?esc(u.message):'새 버전이 올라왔어요.')+'</div>'+depNote;
     btn.disabled=false; btn.textContent='최신으로 업데이트';
   }else if(u.state==='unknown'){
     tag.textContent='버전 모름'; tag.className='tag';
@@ -7043,15 +7043,20 @@ def _update_state(force=False):
     # 설치본이 언제 만들어졌는지 — 활성 슬롯의 version.json 에 적혀 있다.
     #   "지금 X · 최신 Y" 만 보이면 둘 중 뭐가 언제 것인지 알 수 없다는 요청
     #   (2026-12-08)으로 날짜를 함께 내려보낸다.
-    val["installed_at"] = ""
+    # 설치본이 언제 올라온 커밋인지는 update_check.sh 가 GitHub 에서 가져온다
+    # (installed_at). version.json 의 at 은 '이 맥에 들어온 시각'이라 뜻이
+    # 달라서, 같은 커밋인데 두 날짜가 어긋나 보였다(2026-12-08 지적).
+    # 스크립트가 못 채웠을 때만 version.json 의 커밋으로 보완한다.
+    if not val.get("installed_at"):
+        val["installed_at"] = ""
     try:
         vp = ROOT / "current" / "app" / "version.json"
         vd = _json.loads(vp.read_text())
-        val["installed_at"] = str(vd.get("at") or "")
         if not val.get("installed"):
             val["installed"] = str(vd.get("commit") or "")
+        val["deployed_at"] = str(vd.get("at") or "")
     except Exception:
-        pass
+        val["deployed_at"] = ""
     val["can_update"] = script.exists() and val.get("state") == "behind"
     _UPDATE_CACHE.update({"at": now, "val": val, "stamp": stamp_m})
     return val
