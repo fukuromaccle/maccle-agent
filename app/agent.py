@@ -771,6 +771,7 @@ def local_tools(tools=None):
 
 
 LOCAL_SYSTEM = """너는 맥클에서 일하는 개인 비서 '맥클'다. 사용자를 '사용자님'이라 부른다.
+날짜·요일을 물으면 [오늘] 값을 그대로 답한다. 없으면 지어내지 말고 모른다고 한다.
 크롬을 조작하는 도구와 맥 앱 도구가 있다. 매 단계 화면 요소 번호 목록을 받는다.
 
 규칙:
@@ -1572,7 +1573,18 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                "\n맞는 일이면 skill(이름) 로 먼저 읽고 그 순서대로 해라.")
 
             skills = store.read_skills(goal)
-            dyn = "\n\n[사용자에 대해 기억하는 것]\n" + store.read_memory()[:12000] + _profile_txt() + "\n\n[주소 규칙] 기억에 적힌 사이트 주소를 그대로 써라. 주소를 지어내지 마라. 기억에 없으면 사이트 이름으로 검색해 실제 주소를 확인한 뒤 열어라."
+            # 오늘 날짜·요일을 프롬프트에 넣는다.
+            #   2026-12-09 신고: "오늘 날짜 알려줘" 에 수요일(오늘)을 월요일이라고
+            #   답했다. 프롬프트에 현재 날짜가 없어 모델이 기억으로 찍었기 때문.
+            import datetime as _dt
+            _now = _dt.datetime.now()
+            _WD = ["월", "화", "수", "목", "금", "토", "일"]
+            _today = "%d년 %d월 %d일 %s요일" % (
+                _now.year, _now.month, _now.day, _WD[_now.weekday()])
+            dyn = ("\n\n[오늘]\n" + _today + " " + _now.strftime("%H:%M") +
+                   " (Asia/Seoul). 날짜·요일·시각을 물으면 이 값을 그대로 답하라. "
+                   "계산이 필요하면 이 날짜를 기준으로 세라.\n"
+                   "\n\n[사용자에 대해 기억하는 것]\n" + store.read_memory()[:12000] + _profile_txt() + "\n\n[주소 규칙] 기억에 적힌 사이트 주소를 그대로 써라. 주소를 지어내지 마라. 기억에 없으면 사이트 이름으로 검색해 실제 주소를 확인한 뒤 열어라.")
             gp = store.goals_prompt()
             if gp:
                 dyn += "\n\n[사용자가 이루려는 목표]\n" + gp + \
