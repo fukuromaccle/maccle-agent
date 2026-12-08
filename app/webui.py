@@ -3150,14 +3150,16 @@ function renderChunk(list, bottom){
    부분 렌더(위로 더 불러오기)에서 경계가 겹치면 "어제 | 어제"가 된다.
    앞 행과 비교하는 대신, 그려진 전체를 훑어 다시 계산한다. */
 function dedupeDaysep(){
-  const kids=Array.from(log.children);
-  for(let i=1;i<kids.length;i++){
-    const a=kids[i-1], b=kids[i];
-    if(!a.classList || !b.classList) continue;
-    if(a.classList.contains('daysep') && b.classList.contains('daysep')){
-      if((a.textContent||'')===(b.textContent||'')) a.remove();
-    }
-  }
+  // 바로 앞 행만 보면 안 된다. 위로 더 불러올 때 경계가 겹치면 같은 날짜
+  // 구분선이 사이에 말풍선을 끼고 두 번 찍힌다("어제 ... 어제", 2026-12-08).
+  // 마지막으로 본 날짜를 기억하고, 같은 날짜가 또 나오면 그 구분선을 지운다.
+  let last=null;
+  Array.from(log.children).forEach(k=>{
+    if(!k.classList || !k.classList.contains('daysep')) return;
+    const t=(k.textContent||'').trim();
+    if(t && t===last){ k.remove(); return; }
+    if(t) last=t;
+  });
 }
 function updateLoadMore(){
   if(!HIST_TOP) return;
