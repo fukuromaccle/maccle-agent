@@ -500,6 +500,14 @@ def run_job(job_path: Path):
           "elapsed": round(max(0.0, time.time() - T0), 1),
           "next": (agent.LAST_NEXT[0] if hasattr(agent, "LAST_NEXT") else "")})
 
+    # 대화가 하나 끝났다고 제안 쪽에 알린다. 제안은 타이머로 도는 대신
+    # 이 신호를 받았을 때만 최근 대화를 살핀다(토큰·시간 절약).
+    try:
+        import ideas as _ideas
+        _ideas.notify_activity()
+    except Exception:
+        pass
+
     # 일이 끝났으면 에이전트가 열어 둔 크롬 탭을 닫는다.
     # (맥미니 화면에 조사하던 창이 계속 남아 있던 문제, 2026-12-08)
     try:

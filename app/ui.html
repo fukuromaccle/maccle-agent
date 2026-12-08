@@ -429,13 +429,21 @@ textarea::placeholder{color:var(--ink-3)}
 .idea.li .idea-b{margin-top:4px}
 .idea.li .idea-row{margin-top:0;flex-direction:column;flex:0 0 auto;gap:6px}
 .idea.li .idea-row .btn{width:auto;padding:9px 16px;font-size:13.5px;white-space:nowrap}
-.idea.li .idea-del{width:34px;height:30px;margin-left:auto}
+.idea.li .idea-del{width:34px;height:30px;margin-left:0}
+.idea.li .idea-pin{width:34px;height:30px}
 .idea-row .btn{flex:1;margin-top:0}
 .idea-del{
   flex:0 0 auto;width:42px;border:1px solid var(--line);background:var(--surface);
   color:var(--ink-3);border-radius:var(--r-md);display:grid;place-items:center;
 }
 .idea-del svg{width:17px;height:17px}
+.idea-pin{
+  flex:0 0 auto;width:42px;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-3);border-radius:var(--r-md);display:grid;place-items:center;
+}
+.idea-pin svg{width:17px;height:17px}
+.idea-pin.on{color:var(--accent,#c8892f);border-color:currentColor;background:var(--surface-2,#faf6ef)}
+.idea-pin:active{transform:scale(.96)}
 .idea-del:active{transform:scale(.96)}
 .idea-refresh.busy svg{animation:spin 1s linear infinite}
 .idea-refresh[disabled]{opacity:.7;cursor:default}
@@ -3926,6 +3934,9 @@ function renderIdeas(all,keepShown){
   if(!host) return;
   let list=(ideaCat==='전체')?all.slice():all.filter(x=>x.category===ideaCat);
   if(!list.length) list=all.slice();
+  // 남겨둔 카드는 늘 맨 위에 모아 둔다. 시간이 지나도 사라지지 않으니
+  // 아래로 밀려 안 보이면 남겨 둔 의미가 없다.
+  list.sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0));
   host.innerHTML='';
   if(!list.length){
     host.innerHTML='<div class="empty">이 갈래엔 지금 준비된 게 없어요.</div>'; return;
@@ -3944,6 +3955,23 @@ function renderIdeas(all,keepShown){
     const row=el('div','idea-row');
     const go=el('button','btn primary','시작');
     go.onclick=()=>takeIdea(it,go);
+    const pinb=el('button','idea-pin'+(it.pinned?' on':''));
+    pinb.setAttribute('aria-label',it.pinned?'남겨두기 해제':'이 제안 남겨두기');
+    pinb.title=it.pinned?'남겨두기 해제':'남겨두기';
+    pinb.innerHTML='<svg viewBox="0 0 24 24" fill="'+(it.pinned?'currentColor':'none')+
+      '" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+
+      '<path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></svg>';
+    pinb.onclick=()=>{
+      const want=!it.pinned;
+      fetch('/api/ideas/pin',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({id:it.id,on:want?1:0})})
+      .then(r=>r.json()).then(j=>{
+        if(!j.ok){ toast('바꾸지 못했어요'); return; }
+        it.pinned=want;
+        renderIdeas(all,true);
+        toast(want?'남겨뒀어요. 시간이 지나도 안 지워져요':'남겨두기를 풀었어요');
+      }).catch(()=>toast('바꾸지 못했어요'));
+    };
     const del=el('button','idea-del');
     del.setAttribute('aria-label','이 제안 지우기');
     del.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 7h14M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M7 7l.8 12.1A1.9 1.9 0 0 0 9.7 21h4.6a1.9 1.9 0 0 0 1.9-1.9L17 7"/></svg>';
@@ -3955,7 +3983,7 @@ function renderIdeas(all,keepShown){
         renderIdeas(all,true); toast('이 제안은 다시 만들지 않을게요');
       }).catch(()=>toast('지우지 못했어요'));
     };
-    row.appendChild(go); row.appendChild(del);
+    row.appendChild(go); row.appendChild(pinb); row.appendChild(del);
     d.appendChild(row);
     host.appendChild(d);
   });

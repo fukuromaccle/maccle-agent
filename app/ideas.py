@@ -43,9 +43,10 @@ STALE_SEC = 6 * 3600
 # 오래된 제안은 지금 상황과 안 맞는다. 이 기간이 지나면 스스로 걷어 낸다.
 IDEA_TTL = 7 * 24 * 3600
 # 사용자가 누르지 않아도 최근 대화가 바뀌면 뒤에서 새 제안을 더한다.
-AUTO_MIN_GAP = 20 * 60          # 두 번 사이 최소 간격
-AUTO_DAY_CAP = 20               # 하루 최대 자동 생성 횟수
-AUTO_THREAD_SEC = 15 * 60       # 백그라운드 점검 주기
+AUTO_MIN_GAP = 3 * 3600         # 두 번 사이 최소 간격(3시간)
+AUTO_DAY_CAP = 4                # 하루 최대 자동 생성 횟수
+AUTO_MIN_TALK = 3               # 이만큼 새로 이야기해야 만들 거리가 있다고 본다
+AUTO_THREAD_SEC = 15 * 60       # (예전 타이머 주기 — 지금은 쓰지 않는다)
 
 
 def _key():
@@ -74,18 +75,25 @@ def prune(d: dict, save_it: bool = True) -> dict:
     """
     now = time.time()
     items = [x for x in (d.get("ideas") or []) if isinstance(x, dict) and x.get("title")]
-    kept = []
+    kept, pinned = [], []
     for x in items:
         at = x.get("added_at") or x.get("generated_at") or 0
         if not at:
             # 나이를 모르는 카드는 지금 들어온 것으로 본다.
             x["added_at"] = now
             at = now
+        if x.get("pinned"):
+            # 사용자가 '남겨두기'를 누른 카드는 시간이 지나도 지우지 않는다.
+            pinned.append(x)
+            continue
         if now - at > IDEA_TTL:
             continue
         kept.append(x)
-    if len(kept) > MAX_IDEAS:
-        kept = kept[-MAX_IDEAS:]
+    # 상한을 넘으면 '안 남긴 것'부터 버린다. 남긴 카드는 끝까지 살린다.
+    room = max(0, MAX_IDEAS - len(pinned))
+    if len(kept) > room:
+        kept = kept[-room:] if room else []
+    kept = kept + pinned
     changed = (len(kept) != len(items)) or any(
         "added_at" not in x for x in items)
     d["ideas"] = kept
@@ -232,6 +240,52 @@ AUTO_STATE = AGENT / "state" / "ideas_auto.json"
 _GEN = {"running": False, "started": 0.0}
 
 
+def _recent_msgs(n=40):
+    """최근 메시지. 읽기만 하고 토큰은 쓰지 않는다(모델 호출 없음)."""
+    try:
+        import store as _store
+        return _store.read_messages(n) or []
+    except Exception:
+        return []
+
+
+def _last_ts(ms) -> float:
+    """가장 최근 메시지의 시각(초). ts 는 store 가 넣는 float."""
+    for m in reversed(ms or []):
+        ts = m.get("ts")
+        if ts:
+            try:
+                return float(ts)
+            except Exception:
+                continue
+    return 0.0
+
+
+def _new_talk_since(ms, mark) -> int:
+    """mark 이후에 새로 오간 '사람 말' 수. 이게 적으면 제안할 거리도 없다.
+
+    숫자로 비교한다 — 문자열로 비교하면 자릿수가 같은 float 에서 엉뚱한
+    결과가 나온다.
+    """
+    try:
+        since = float(mark or 0)
+    except Exception:
+        since = 0.0
+    if since <= 0:
+        return 99
+    n = 0
+    for m in ms or []:
+        try:
+            ts = float(m.get("ts") or 0)
+        except Exception:
+            continue
+        if ts <= since:
+            continue
+        if m.get("role") == "user" and len((m.get("text") or "").strip()) >= 8:
+            n += 1
+    return n
+
+
 def _conv_sig() -> str:
     """최근 대화가 얼마나 바뀌었는지 가늠하는 지문.
 
@@ -273,13 +327,18 @@ def auto_tick() -> bool:
         return False
     st = _auto_load()
     now = time.time()
+    ms = _recent_msgs(40)
+    # ★먼저 '값 안 드는' 조건으로 거른다. 모델은 여기를 다 통과했을 때만 부른다.
+    #   이렇게 하면 대화가 조금 오간 걸로 매번 제안을 만들지 않는다.
+    if _new_talk_since(ms, st.get("mark") or "") < AUTO_MIN_TALK:
+        return False
+    if now - float(st.get("last_gen") or 0) < AUTO_MIN_GAP:
+        return False
     sig = _conv_sig()
     if not sig:
         return False
     if sig == st.get("sig"):
         return False                      # 대화가 그대로면 할 일 없다
-    if now - float(st.get("last_gen") or 0) < AUTO_MIN_GAP:
-        return False
     # 하루 상한
     day = time.strftime("%Y-%m-%d", time.localtime(now))
     if st.get("day") != day:
@@ -289,24 +348,45 @@ def auto_tick() -> bool:
         return False
     st["sig"] = sig
     st["last_gen"] = now
+    st["mark"] = _last_ts(ms)             # 여기까지 읽었다는 표식
     st["day_n"] = int(st.get("day_n") or 0) + 1
     _auto_save(st)
     generate_async()
     return True
 
 
+# 일이 끝날 때마다 부르는 신호. 타이머로 도는 대신 '새 대화가 생겼을 때만'
+# 깨어난다. 15분마다 깨우면 대화가 그대로여도 매번 지문을 계산하고,
+# 그 계산이 쌓이면 값도 시간도 새어 나간다(2026-12-08 사용자 지적).
+_WAKE = threading.Event()
+_WAKE_LOCK = threading.Lock()
+_WAKE_DEBOUNCE = 300          # 연속으로 끝나는 작업을 하나로 묶는 시간
+
+
+def notify_activity():
+    """대화가 하나 끝났다고 알린다. 다음 점검에서 지문을 본다."""
+    _WAKE.set()
+
+
 def auto_loop(stop_evt=None):
-    """백그라운드에서 주기적으로 auto_tick 을 부른다(데몬 스레드용)."""
+    """새 대화가 생길 때만 깨어나 점검한다(타이머 없음).
+
+    깨어나도 실제로 만드는 건 대화 지문이 바뀌었고 간격·상한을 넘었을 때뿐이다.
+    """
     while True:
+        if stop_evt is not None:
+            if stop_evt.wait(_WAKE_DEBOUNCE * 6):
+                return
+        # 신호를 기다린다. 신호가 없으면 아무 일도 하지 않는다.
+        got = _WAKE.wait(3600)          # 1시간에 한 번은 스스로 깨어 상태만 확인
+        _WAKE.clear()
+        if not got:
+            # 오래 조용했다. 이때는 지문도 그대로일 것이므로 만들지 않는다.
+            continue
         try:
             auto_tick()
         except Exception:
             pass
-        if stop_evt is not None:
-            if stop_evt.wait(AUTO_THREAD_SEC):
-                return
-        else:
-            time.sleep(AUTO_THREAD_SEC)
 
 
 def start_auto():
@@ -560,6 +640,20 @@ def generate(force=False) -> dict:
     if out or not keep:
         d = {"generated_at": time.time(), "ideas": merged,
              "dismissed": d.get("dismissed") or []}
+        save(d)
+    return d
+
+
+def pin(iid: str, on: bool = True) -> dict:
+    """제안을 '남겨두기'로 고정한다. 고정한 카드는 7일이 지나도 지우지 않는다."""
+    d = load()
+    hit = False
+    for x in d.get("ideas") or []:
+        if x.get("id") == iid:
+            x["pinned"] = bool(on)
+            hit = True
+            break
+    if hit:
         save(d)
     return d
 
