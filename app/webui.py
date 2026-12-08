@@ -5309,7 +5309,6 @@ function watchUpdate(n){
 }
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
-    renderUpdate(d.update||null);
     const logins = d.logins.length ? d.logins.map(l=>
       '<div class="kv"><span class="k"><b>'+esc(l.service)+'</b>'+
         (l.account?'<br><span style="font-weight:400;color:var(--ink-3)">'+esc(l.account)+'</span>':'')+'</span>'+
@@ -5473,6 +5472,7 @@ function loadSettings(){
         '<div class="card-m">에이전트가 조작하는 크롬 탭만 보입니다. 직접 연 탭은 건드리지 않아요.</div>'+
         '<img id="shot-img" alt="맥클 화면 미리보기" src="/shot.png?t='+Date.now()+'" class="shot" style="margin:12px 0 16px">'+
       '</details>';
+    renderUpdate(d.update||null);   // 화면을 그린 뒤에 불러야 카드가 있다
     loadSkills();
     loadSecurity();
     loadServices();
