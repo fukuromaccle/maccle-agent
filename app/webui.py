@@ -5276,7 +5276,7 @@ function updateAsk(){
   if(body) body.textContent='받아서 검사하는 중이에요. 1~3분쯤 걸립니다.';
   fetch('/api/update/apply',{method:'POST'}).then(r=>r.json()).then(j=>{
     if(j.ok){ toast('업데이트했어요. 화면을 새로 고칩니다'); setTimeout(()=>location.reload(),1200); }
-    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); updateCheck(true); }
+    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); setTimeout(()=>updateCheck(true),1500); }
   }).catch(()=>{ toast('업데이트하지 못했어요'); updateCheck(true); });
 }
 function loadSettings(){
@@ -6947,9 +6947,15 @@ def api_update_apply():
         out = (p.stdout or "").strip().splitlines()
         last = out[-1] if out else ""
         _UPDATE_CACHE["at"] = 0.0
-        return JSONResponse({"ok": last.startswith("UPDATED") or
-                                     last.startswith("ALREADY_CURRENT"),
-                             "result": last,
+        done = last.startswith("UPDATED") or last.startswith("ALREADY_CURRENT")
+        reason = ""
+        if last.startswith("ROLLED_BACK"):
+            reason = "검사에서 걸려 이전 버전으로 되돌렸어요. 지금 쓰시던 버전 그대로입니다."
+        elif last.startswith("FAILED"):
+            reason = "검사에 실패해 바뀌지 않았어요. 로그를 확인해 주세요."
+        elif last.startswith("PENDING"):
+            reason = "아직 적용 중이에요. 1분쯤 뒤 설정에서 다시 확인해 주세요."
+        return JSONResponse({"ok": done, "result": last, "reason": reason,
                              "tail": "\n".join(out[-6:])})
     except subprocess.TimeoutExpired:
         return JSONResponse({"ok": False, "reason": "시간이 오래 걸려요. 잠시 뒤 설정에서 다시 확인해 주세요."})

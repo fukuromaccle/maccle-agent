@@ -4838,7 +4838,7 @@ function updateAsk(){
   if(body) body.textContent='받아서 검사하는 중이에요. 1~3분쯤 걸립니다.';
   fetch('/api/update/apply',{method:'POST'}).then(r=>r.json()).then(j=>{
     if(j.ok){ toast('업데이트했어요. 화면을 새로 고칩니다'); setTimeout(()=>location.reload(),1200); }
-    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); updateCheck(true); }
+    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); setTimeout(()=>updateCheck(true),1500); }
   }).catch(()=>{ toast('업데이트하지 못했어요'); updateCheck(true); });
 }
 function loadSettings(){

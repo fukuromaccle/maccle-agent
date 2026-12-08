@@ -107,25 +107,43 @@ PY
 # 6) 배포(검사 → 전환 → 실패하면 롤백)
 say "배포 요청"
 bash "$ROOT/scripts/deploy_request.sh" "GitHub 업데이트 $GOT" >> "$LOG" 2>&1
-RES=""
-for i in $(seq 1 40); do
-  sleep 4
-  [ -f "$SHARED/deploy/deploy.lock" ] && continue
-  RES=$(bash "$ROOT/scripts/deploy_result.sh" 2>/dev/null | head -1)
-  case "$RES" in DONE*|FAILED*|ROLLED_BACK*) break;; esac
+
+# deploy_result.sh 는 최대 120초를 붙잡고 있으므로 여기서는 쓰지 않는다.
+# status.json 을 직접 읽어 phase 가 done/failed 로 끝날 때까지 짧게 기다린다.
+STATUSF="$SHARED/deploy/status.json"
+TRIGF="$SHARED/deploy/trigger.json"
+RES="TIMEOUT"
+for i in $(seq 1 60); do
+  sleep 3
+  if [ -f "$TRIGF" ]; then continue; fi          # 아직 데몬이 안 집었다
+  SNAP=$(/usr/bin/python3 -c '
+import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: print("?|None|"); raise SystemExit
+print("%s|%s|%s" % (d.get("phase","?"), d.get("ok"), d.get("slot","")))
+' "$STATUSF" 2>/dev/null)
+  IFS='|' read -r PH OK SL <<< "${SNAP:-?|None|}"
+  case "$PH" in
+    done)      [ "$OK" = "True" ] && RES="DONE $SL" || RES="FAILED"; break;;
+    failed)    RES="FAILED"; break;;
+    rolledback|rolled_back) RES="ROLLED_BACK"; break;;
+  esac
 done
 
 case "$RES" in
   DONE*)
     printf '%s\n' "$GOT" > "$STAMP"
     rm -f "$SHARED/state/installed_commit.pending"
-    say "업데이트 완료: $GOT"
+    say "업데이트 완료: $GOT ($RES)"
     echo "UPDATED $GOT";;
   ROLLED_BACK*)
     say "검사 실패로 되돌렸습니다. 이전 버전 그대로입니다."
     echo "ROLLED_BACK";;
+  FAILED)
+    say "배포 검사에서 멈췄습니다. 이전 버전으로 되돌렸거나 그대로입니다."
+    echo "FAILED";;
   *)
-    say "배포 결과를 확인하지 못했습니다 ($RES)"
-    echo "UNKNOWN ${RES:-}";;
+    say "배포가 아직 끝나지 않았습니다. 잠시 뒤 설정에서 다시 확인해 주세요."
+    echo "PENDING";;
 esac
 rm -rf "$TMP"
