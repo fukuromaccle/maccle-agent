@@ -131,7 +131,9 @@ def geocode(place, limit=3):
             "lat": lat, "lon": lon, "cc": cc,
             "map": _map_url(lat, lon, nm, cc),
         })
-    c[key] = {"t": time.time(), "v": out}
+    # 못 찾은 결과는 오래 캐시하지 않는다. 한 번 실패한 이름이 하루 동안
+    # '없는 곳'으로 굳어 다시 찾아도 안 나온다(2026-12-08).
+    c[key] = {"t": time.time() if out else time.time() - 86000, "v": out}
     _cache_save(c)
     return out
 

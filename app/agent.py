@@ -651,6 +651,7 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
 - 국내 장소는 결과의 주소가 이미 네이버 지도 링크이고, 해외는 구글 지도 링크다. 주소를 바꾸거나 새로 만들지 말고 받은 그대로 쓴다.
 - **답에 특정 장소 이름이 하나라도 나오면(역·공항·가게·건물·숙소·관광지) 그 장소마다 map 도구 find 로 지도 주소를 받아 이름에 링크를 건다.** 검색이나 네 지식으로 답하는 경우에도 마찬가지다. 지도 도구를 부르지 않고 장소 이름만 줄줄이 적는 답은 틀린 답으로 본다.
 - **장소가 여러 곳이면 find 를 place="하카타역, 후쿠오카 공항, 캐널시티" 처럼 쉼표로 묶어 한 번에 부른다.** 하나씩 부르면 단계를 다 써서 답을 못 낸다. 지도 찾기에 3단계 넘게 쓰지 마라.
+- **지도에서 못 찾은 장소는 이름을 일본어·영어·약칭으로 바꿔 가며 다시 찾지 마라.** 두 번 찾아 없으면 링크 없이 이름만 쓰고 바로 답한다. 지도 링크 때문에 사용자를 기다리게 하는 것이 더 나쁘다.
 - 장소 이름이 영어·일본어로만 잡히면 한글 이름으로 한 번 더 find 해 본다(예: 하카타역 → Hakata Station). 그래도 못 찾으면 그 이름은 링크 없이 두고, 찾은 것만 링크한다.
 - where 는 IP 추정이라 정확하지 않다. 사용자가 "내 위치"를 물으면 추정이라고 밝힌다.
 - 주소·전화는 OpenStreetMap 자료라 실제 가게와 다를 수 있다. 확정 정보(영업시간·예약)는 없다고 말한다.
@@ -1450,6 +1451,7 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
     _BROWSER_TOOLS = {"goto", "click", "type", "scroll", "observe_screen",
                       "press", "back", "select_option", "upload"}
     _local_fails = [0]
+    _map_finds = [0]
     DYN_PREFIX = [""]     # gemini 전용: 작업마다 달라지는 정보(첫 user 메시지 앞에 붙인다)
 
     def push_tool_result(name, obs):
@@ -2007,6 +2009,17 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 try:
                     import places as _pl
                     _act = (args.get("action") or "where").lower()
+                    # 지도 찾기를 반복하면 단계와 시간만 축낸다(2026-12-08:
+                    # 못 찾는 이름을 일본어·영어로 계속 바꿔 14단계를 썼다).
+                    if _act == "find":
+                        _map_finds[0] += 1
+                        if _map_finds[0] > 2:
+                            obs = ("지도 찾기는 이미 두 번 했다. 더 찾지 말고 "
+                                   "지금까지 확인한 내용으로 finish 로 답을 써라. "
+                                   "못 찾은 장소는 링크 없이 두어도 된다.")
+                            history.append("map: find (한도 초과)")
+                            push_tool_result(name, obs)
+                            continue
                     if _act == "where":
                         w = _pl.where_am_i()
                         obs = ("지금 위치: %s (%s)\n지도: %s"
@@ -2035,7 +2048,8 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                         if _miss:
                             obs += ("\n" if obs else "") + "못 찾은 이름: " + ", ".join(_miss)
                         if not obs:
-                            obs = "그런 이름의 장소를 찾지 못했다."
+                            obs = ("그런 이름의 장소를 찾지 못했다. "
+                                   "이름을 바꿔 다시 찾지 말고 링크 없이 답해라.")
                     elif _act == "route":
                         r = _pl.route(args.get("start") or "", args.get("end") or "",
                                       (args.get("mode") or "driving").lower())
