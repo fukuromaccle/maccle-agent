@@ -110,7 +110,17 @@ say "배포 요청"
 # 이전 배포의 status.json 을 지운다. 안 지우면 데몬이 '바뀐 것 없음'으로
 # 건너뛸 때 옛 DONE 을 이번 결과로 잘못 읽는다(2026-12-08 실제 사고).
 rm -f "$SHARED/deploy/status.json"
-bash "$ROOT/scripts/deploy_request.sh" "GitHub 업데이트 $GOT" >> "$LOG" 2>&1
+# deploy_request.sh 는 설치마다 위치가 다르다($ROOT/scripts 또는 $SHARED/bin).
+REQ=""
+for c in "$SHARED/bin/deploy_request.sh" "$ROOT/scripts/deploy_request.sh" \
+         "$ROOT/infra/deploy_request.sh"; do
+  [ -x "$c" ] && { REQ="$c"; break; }
+done
+if [ -z "$REQ" ]; then
+  say "deploy_request.sh 를 찾지 못했습니다. 배포를 요청할 수 없습니다."
+  rm -rf "$TMP"; echo "NO_DEPLOYER"; exit 9
+fi
+bash "$REQ" "GitHub 업데이트 $GOT" >> "$LOG" 2>&1
 
 # deploy_result.sh 는 최대 120초를 붙잡고 있으므로 여기서는 쓰지 않는다.
 # status.json 을 직접 읽어 phase 가 done/failed 로 끝날 때까지 짧게 기다린다.
