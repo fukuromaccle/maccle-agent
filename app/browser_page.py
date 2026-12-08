@@ -84,6 +84,41 @@ def _is_ours(pg):
         return False
 
 
+def _attach_dialog_handler(pg):
+    """confirm() 창을 자동으로 '확인' 으로 처리한다.
+
+    2026-12-09 사고: 삭제 버튼을 눌러 뜬 `confirm("글을 삭제하시겠습니까?")`
+    를 Playwright 기본 동작(취소)이 먹어, 클릭은 성공으로 보이는데
+    실제로는 아무것도 지워지지 않았다. 사용자가 "삭제해 줘"라고 이미
+    지시했으므로 그 확인창은 승인으로 처리한다.
+
+    alert 는 그냥 닫고, prompt 는 건드리지 않는다(값이 필요할 수 있다).
+    같은 페이지에 핸들러를 여러 번 붙이지 않도록 표식을 남긴다.
+    """
+    try:
+        if getattr(pg, "_maccle_dialog", False):
+            return
+        def _on(d):
+            try:
+                kind = d.type
+                msg = (d.message or "")[:120]
+                try:
+                    with open(str(AGENT / "logs" / "dialogs.log"), "a") as f:
+                        f.write("%s\t%s\t%s\n" % (time.strftime("%F %T"), kind, msg))
+                except Exception:
+                    pass
+                if kind in ("confirm", "alert", "beforeunload"):
+                    d.accept()
+                else:
+                    d.dismiss()
+            except Exception:
+                pass
+        pg.on("dialog", _on)
+        pg._maccle_dialog = True
+    except Exception:
+        pass
+
+
 def get_page(playwright_browser):
     """에이전트 전용 탭을 찾거나 만든다."""
     ctx = playwright_browser.contexts[0]
@@ -91,6 +126,7 @@ def get_page(playwright_browser):
 
     pg = _find_by_id(ctx, st.get("target_id"))
     if pg is not None:
+        _attach_dialog_handler(pg)
         return pg
 
     # 표식으로 찾기
@@ -98,6 +134,7 @@ def get_page(playwright_browser):
         if _is_ours(cand):
             st["target_id"] = _page_id(cand)
             _save(st)
+            _attach_dialog_handler(cand)
             return cand
 
     # 없으면 새로 만든다
@@ -110,6 +147,7 @@ def get_page(playwright_browser):
     st["target_id"] = _page_id(pg)
     st["created"] = time.time()
     _save(st)
+    _attach_dialog_handler(pg)
     return pg
 
 

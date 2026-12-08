@@ -130,10 +130,27 @@ EXTRACT_JS = r"""
   for (const el of nodes) {
     if (!vis(el)) continue;
     const r = el.getBoundingClientRect();
-    let label = (el.innerText || el.value || el.getAttribute('aria-label') ||
-                 el.getAttribute('title') || el.getAttribute('placeholder') || '').trim();
+    // ★ 비밀번호·입력값을 label 로 쓰지 않는다.
+    //   2026-12-09 사고: 로그인 화면의 <input> 값을 label 로 읽어
+    //   비밀번호가 화면 요약에 그대로 실렸고, 그 요약이 events-*.jsonl 에
+    //   평문으로 저장되고 모델에도 전송됐다. 입력값은 절대 싣지 않는다.
+    const tag = el.tagName;
+    const typ = (el.type || '').toLowerCase();
+    let label = '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      if (typ === 'password') {
+        label = '[password]';
+      } else {
+        label = (el.getAttribute('aria-label') || el.getAttribute('title') ||
+                 el.getAttribute('placeholder') || '').trim();
+        // 값이 이미 채워진 칸은 '채워져 있음'만 알린다(무엇이든 값은 싣지 않는다).
+        if (!label) label = '[' + (typ || 'input') + (el.value ? ':채워짐' : '') + ']';
+      }
+    } else {
+      label = (el.innerText || el.getAttribute('aria-label') ||
+               el.getAttribute('title') || '').trim();
+    }
     label = label.replace(/\s+/g, ' ').slice(0, 70);
-    if (!label && el.tagName === 'INPUT') label = '[' + (el.type || 'input') + ']';
     if (!label) continue;
     const key = Math.round(r.x/4) + ':' + Math.round(r.y/4) + ':' + label.slice(0,24);
     if (seen.has(key)) continue;
@@ -1277,7 +1294,7 @@ def fill_login(page, account, password):
       const cands = Array.from(document.querySelectorAll(
         'button, input[type=submit], a[role=button], [type=submit]')).filter(vis);
       const hit = cands.find(el => /로그인|login|sign in|signin/i.test(
-        (el.innerText||'') + (el.value||'') + (el.getAttribute('aria-label')||'')));
+        (el.innerText||'') + (el.tagName==='INPUT' ? '' : (el.value||'')) + (el.getAttribute('aria-label')||'')));
       if (hit) { hit.click(); return true; }
       const f = document.querySelector('form');
       if (f) { try { f.requestSubmit(); return true; } catch(e){} }
