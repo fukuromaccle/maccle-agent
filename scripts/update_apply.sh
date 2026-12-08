@@ -18,7 +18,8 @@ SHARED="${MACCLE_SHARED_DIR:-$HOME/agent}"
 LOG="$SHARED/logs/update.log"
 STAMP="$SHARED/state/installed_commit"
 TMP="$SHARED/deploy/update-$$"
-say() { echo "[$(date '+%H:%M:%S')] [update] $*" | tee -a "$LOG"; }
+# 로그는 부르는 쪽에서 리다이렉트한다. 여기서 tee 로 또 쓰면 두 줄씩 찍힌다.
+say() { echo "[$(date '+%H:%M:%S')] [update] $*"; }
 mkdir -p "$SHARED/logs" "$SHARED/state" "$SHARED/deploy"
 
 if [ "${1:-}" = "--check" ]; then
