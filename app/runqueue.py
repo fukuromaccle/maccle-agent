@@ -197,6 +197,11 @@ def run_job(job_path: Path):
                 pass
             return
     goal = data["goal"]
+    # resume 은 라우팅 판정에 쓰이므로 반드시 먼저 읽는다.
+    # (2026-12-09 사고: 아래에서 정의해 놓고 위에서 쓰는 바람에 NameError 가 나서
+    #  라우팅이 통째로 건너뛰어지고 모든 작업이 main 으로 떨어졌다. 로그도 안 남았다.)
+    steps = int(data.get("max_steps", 22))
+    resume = bool(data.get("resume"))
     # auto 모드면 목표 문장을 0ms 규칙으로 보고 로컬/API 를 고른다.
     # 판단이 필요한 일은 전부 API 로 보내고, 확실히 가벼운 일만 로컬로 보낸다.
     _engine = _cfg.engine_dict() if hasattr(_cfg, "engine_dict") else {}
@@ -234,14 +239,16 @@ def run_job(job_path: Path):
                     model = _engine.get("apiModel") or _cfg.model_main()
                 log(f"라우팅 {job_id}: {_m} ({_route_reason}) → {model}"
                     + (" [도구 없이]" if _pure_text else ""))
-            except Exception:
+            except Exception as e:
+                # 라우팅이 죽으면 전부 main 으로 떨어진다. 그 사실이 조용히
+                # 묻히면 "왜 비싼 모델을 썼지?"를 영영 못 찾는다(2026-12-09 사고).
+                log(f"라우팅 실패 {job_id}: {type(e).__name__}: {e} → main")
                 model = _cfg.model_main()
                 _route_tier = "main"
+                _route_reason = "route_error:" + type(e).__name__
         else:
             model = _cfg.model_main()
             _route_tier = "main"
-    steps = int(data.get("max_steps", 22))
-    resume = bool(data.get("resume"))
     ev = OUT / f"events-{job_id}.jsonl"
 
     stopping = {"v": False}
