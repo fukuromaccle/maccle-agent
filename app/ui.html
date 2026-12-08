@@ -95,7 +95,8 @@ header{
   display:flex;align-items:center;gap:6px;white-space:nowrap;
   flex:0 1 auto;min-width:0;overflow:hidden;
 }
-.hstat #hstat-t{flex:0 0 auto;white-space:nowrap}
+/* 상태 글자가 먼저 줄고(말줄임), 모델명은 끝까지 보인다 */
+.hstat #hstat-t{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 좁은 화면에서는 상태 글자를 줄이고 점만 남긴다(오른쪽 위를 비운다) */
 @media (max-width:430px){
   .hstat{padding:5px 8px}
@@ -828,17 +829,19 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
 /* 지금 쓰는 모델 — 상태 배지 안에 작게 붙는다 */
 .hmodel{
   font-size:11px;font-weight:600;color:var(--ink-3);
-  flex:0 1 auto;min-width:0;max-width:132px;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  /* 모델명은 줄이지 않는다. 잘리면 무슨 모델로 답했는지 알 수 없다. */
+  flex:0 0 auto;max-width:132px;
+  overflow:visible;white-space:nowrap;
   letter-spacing:-.01em;padding-left:7px;margin-left:1px;
   border-left:1px solid var(--line);
 }
 .hmodel.local{color:var(--ok)}
-@media (max-width:430px){
+@media (max-width:520px){
   .hmodel{max-width:124px;font-size:11px;padding-left:6px}
-  /* 상태 점 색만으로 상태를 알 수 있으니, 모델 이름이 있으면 글자는 접는다.
-     좁은 화면에서 'gem…' 처럼 잘리던 문제(2026-12-06). */
+  /* 상태 점 색만으로 상태를 알 수 있으니, 모델 이름이 있으면 상태 글자는 접는다.
+     좁은 화면에서 모델명이 'gem…' 처럼 잘리던 문제(2026-12-06, 2026-12-08). */
   .hstat.has-model #hstat-t{display:none}
+  .hstat.has-model .hmodel{border-left:0;padding-left:0;margin-left:0}
   .hstat.has-model{padding:5px 9px}
 }
 /* 답한 모델 이름 — 작고 흐리게, 본문 읽기를 방해하지 않게 */
@@ -2202,7 +2205,9 @@ function setRunModel(name){
   }
 }
 function setStat(mode,text){
-  hstat.className='hstat'+(mode?' '+mode:'');
+  // ★className 을 통째로 덮으면 has-model 이 사라진다. 그러면 좁은 화면에서
+  // 상태 글자와 모델명이 같이 보이며 모델명이 '3....' 로 잘린다(2026-12-08 신고).
+  hstat.className='hstat'+(mode?' '+mode:'')+(CURMODEL?' has-model':'');
   hstatT.textContent=text;
 }
 
