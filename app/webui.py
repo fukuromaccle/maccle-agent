@@ -4168,6 +4168,7 @@ function go(which, opts){
   if(toBottom) savedLogTop=null;
   curTab=which;
   setNav(which);
+  stopTabTimers(which);
   // 다른 탭으로 가면 검색줄은 접는다(대화에만 있는 기능)
   if(which!=='chat' && searchBar && !searchBar.hasAttribute('hidden')){
     searchBar.setAttribute('hidden',''); qText=''; qEl.value=''; applySearch();
@@ -4201,6 +4202,14 @@ function go(which, opts){
   else loadSettings();
 }
 document.querySelectorAll('#tabbar button').forEach(b=>b.onclick=()=>go(b.dataset.tab));
+// 탭을 떠나면 그 탭에서만 쓰는 타이머를 멈춘다. 안 멈추면 설정 탭을 나와도
+// 15초마다 게스트 목록을, 3초마다 화면 미리보기를 계속 받아 댄다(2026-12-08 발견).
+function stopTabTimers(which){
+  if(which!=='set'){
+    if(typeof guestTimer!=='undefined' && guestTimer){ clearInterval(guestTimer); guestTimer=null; }
+    if(typeof shotTimer!=='undefined' && shotTimer){ clearInterval(shotTimer); shotTimer=null; }
+  }
+}
 
 /* ---------- 보관함 ---------- */
 function fmtDate(ts){
@@ -4287,7 +4296,7 @@ function loadLib(){
     '</div>'+
     '<div id="libbox" class="empty">불러오는 중…</div>';
   fetch('/api/library').then(r=>r.json()).then(d=>{
-    LIB_ITEMS=(d.items||[]);
+    LIB_ITEMS=(d&&Array.isArray(d.items))?d.items:[];
     libRender();
   }).catch(e=>{
     const b=document.getElementById('libbox'); if(b) b.innerHTML='목록을 불러오지 못했어요.';
@@ -4326,7 +4335,7 @@ function loadIdeas(refresh){
     .then(r=>r.json()).then(d=>{
       const gen=!!d.generating;
       IDEA_GEN=gen;
-      const all=d.ideas||[];
+      const all=Array.isArray(d.ideas)?d.ideas:[];
       // 새 목록이 왔는지 지문으로 본다.
       const sig=ideaSig(all);
       const changed = sig && sig!==ideaFp;
@@ -4354,15 +4363,17 @@ function loadIdeas(refresh){
       // 화면 틀이 이미 있으면 목록만 갈아 끼운다(스크롤·버튼 위치 보존).
       const hasFrame = !!pageview.querySelector('.idea-refresh');
       if(!hasFrame){
-        const cats=['전체'].concat(d.categories||[]);
+        const cats=['전체'].concat(Array.isArray(d.categories)?d.categories:[]);
         let host='<h2 class="page-h">오늘 맡겨 볼 일</h2>'+
           '<p class="page-sub">제가 지금 상황을 보고 준비해 둔 일이에요. 누르면 그대로 맡깁니다.</p>'+
           '<div class="ideacats">';
-        const CAT_EMOJI={'전체':'🗂️','생활':'🏠','업무':'💼','건강':'💚','재무':'💰',
-          '쇼핑':'🛒','여가':'🎈','육아':'🍼','학습':'📚','여행':'✈️'};
+        // ideas.CATEGORIES 와 정확히 맞춰야 한다. 어긋나면 모든 갈래가
+        // 같은 ✨ 로 보여 구분이 안 된다(2026-12-08 발견).
+        const CAT_EMOJI={'전체':'🗂️','추천':'✨','혜택':'💰','생활 정리':'🏠',
+          '찾기·조사':'🔎','예약·여행':'✈️','일정·알림':'⏰','문서·업무':'💼'};
         cats.forEach(c=>{
           const n=(c==='전체'?all.length:all.filter(x=>x.category===c).length);
-          const em=CAT_EMOJI[c]||'✨';
+          const em=CAT_EMOJI[c]||'•';
           host+='<button data-c="'+esc(c)+'" class="'+(c===ideaCat?'on':'')+'">'+em+' '+esc(c)+
                 (n?' <span style="opacity:.55">'+n+'</span>':'')+'</button>';
         });
@@ -4747,6 +4758,7 @@ function savePerEdit(){
 }
 function loadMem(){
   fetch('/api/memory').then(r=>r.json()).then(d=>{
+    if(!d || typeof d !== 'object') d = {};
     memRaw=d.memory||'';
     memSecs=parseMem(memRaw);
     perRaw=d.persona||'';
@@ -4789,6 +4801,7 @@ function toggleForm(k){ goalForm[k]=!goalForm[k]; loadGoals(); }
 
 function loadGoals(){
   fetch('/api/goals').then(r=>r.json()).then(d=>{
+    if(!d || !Array.isArray(d.items)) d = {items: []};
     const goals = d.items.length ? d.items.map(g=>
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">'+esc(g.title)+'</div>'+
@@ -4814,7 +4827,7 @@ function loadGoals(){
       '</div>'
       : '<button class="btn ghost addbtn" onclick="toggleForm(\'goal\')">+ 새 목표</button>';
 
-    const pros = d.proactive.length ? d.proactive.map(r=>
+    const pros = (Array.isArray(d.proactive)&&d.proactive.length) ? d.proactive.map(r=>
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">'+esc(r.title||r.id)+'</div>'+
         '<span class="tag">'+(r.type==='watch'?'감시':'브리핑')+'</span></div>'+
@@ -5456,6 +5469,8 @@ function watchUpdate(n){
 }
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
+    if(!d || typeof d !== 'object') d = {};
+    if(!Array.isArray(d.logins)) d.logins = [];
     const logins = d.logins.length ? d.logins.map(l=>
       '<div class="kv"><span class="k"><b>'+esc(l.service)+'</b>'+
         (l.account?'<br><span style="font-weight:400;color:var(--ink-3)">'+esc(l.account)+'</span>':'')+'</span>'+
@@ -5835,6 +5850,7 @@ function loadSkills(){
   const box=document.getElementById('skills-box');
   if(!box) return;
   fetch('/api/skills').then(r=>r.json()).then(d=>{
+    if(!d || !Array.isArray(d.items)) d = {items: []};
     box.innerHTML = d.items.length ? d.items.map(s=>
       '<details class="skill"><summary><span>'+esc(s.title||s.name)+'</span>'+
       '<span class="sk-x" onclick="event.preventDefault();event.stopPropagation();delSkill(\''+esc(s.name)+'\')" title="지우기">×</span></summary>'+
