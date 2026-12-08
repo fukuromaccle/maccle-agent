@@ -18,6 +18,8 @@ JSON=0
 
 cur=""
 [ -f "$STAMP" ] && cur=$(head -1 "$STAMP" | tr -d '[:space:]')
+# 같은 커밋인데 길이만 다른 경우(7자 vs 12자)를 같게 보이도록 7자로 맞춘다.
+norm() { printf '%s' "${1:0:7}" | tr '[:upper:]' '[:lower:]'; }
 
 latest_json=$(curl -sS -m 12 "https://api.github.com/repos/$REPO/commits/$BRANCH" 2>/dev/null || true)
 latest=""; latest_msg=""; latest_at=""
@@ -48,7 +50,7 @@ fi
 #   두 값을 같은 뜻(그 버전이 올라온 시각)으로 맞춘다.
 cur_at=""
 if [ -n "$cur" ]; then
-  if [ "$cur" = "$latest" ]; then
+  if [ "$(norm "$cur")" = "$(norm "$latest")" ]; then
     cur_at="$latest_at"
   else
     cj=$(curl -sS -m 12 "https://api.github.com/repos/$REPO/commits/$cur" 2>/dev/null || true)
@@ -70,7 +72,7 @@ fi
 ahead=0
 if [ -z "$cur" ]; then
   state="unknown"
-elif [ "$cur" = "$latest" ]; then
+elif [ "$(norm "$cur")" = "$(norm "$latest")" ]; then
   state="current"
 else
   cmp_json=$(curl -sS -m 12 "https://api.github.com/repos/$REPO/compare/$latest...$cur" 2>/dev/null || true)
@@ -93,14 +95,15 @@ print(d.get("status") or "")
 fi
 
 if [ "$JSON" = 1 ]; then
+  # 화면에 보이는 해시는 양쪽 다 7자로 맞춘다. 길이가 다르면 같은 커밋도 달라 보인다.
   printf '{"ok":true,"state":"%s","ahead":%s,"installed":"%s","installed_at":"%s","latest":"%s","message":"%s","at":"%s"}\n' \
-    "$state" "$ahead" "$cur" "$cur_at" "$latest" "$latest_msg" "$latest_at"
+    "$state" "$ahead" "$(norm "$cur")" "$cur_at" "$(norm "$latest")" "$latest_msg" "$latest_at"
   exit 0
 fi
 
 case "$state" in
-  current) [ "$ahead" = 1 ] && echo "최신입니다 (이 맥이 GitHub 보다 앞섬: $cur)" || echo "최신입니다 ($latest)";;
-  behind)  echo "업데이트 있음: $cur → $latest"; echo "  $latest_msg";;
-  diverged) echo "갈래가 나뉘었습니다: 이 맥 $cur · GitHub $latest";;
-  *)       echo "설치된 버전을 모릅니다(설치 기록 없음). 최신은 $latest 입니다.";;
+  current) [ "$ahead" = 1 ] && echo "최신입니다 (이 맥이 GitHub 보다 앞섬: $(norm "$cur"))" || echo "최신입니다 ($(norm "$latest"))";;
+  behind)  echo "업데이트 있음: $(norm "$cur") → $(norm "$latest")"; echo "  $latest_msg";;
+  diverged) echo "갈래가 나뉘었습니다: 이 맥 $(norm "$cur") · GitHub $(norm "$latest")";;
+  *)       echo "설치된 버전을 모릅니다(설치 기록 없음). 최신은 $(norm "$latest") 입니다.";;
 esac
