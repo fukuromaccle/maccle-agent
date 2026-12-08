@@ -2112,6 +2112,15 @@ html[data-skin="pickle"] #tabbar button{font-size:11.5px;width:60px;height:56px}
   .brand .mark{width:18px;height:18px}
   .hstat{padding:3px 7px}
 }
+
+.upd-rows{display:flex;flex-direction:column;gap:6px;margin:2px 0 8px}
+.upd-row{display:flex;align-items:baseline;gap:8px;font-size:13.5px;line-height:1.5}
+.upd-k{flex:0 0 auto;min-width:76px;color:var(--ink-3,#8a8a8a);font-size:12.5px}
+.upd-v{flex:1 1 auto;min-width:0;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.upd-v b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
+  background:var(--chip,#f0efec);padding:1px 6px;border-radius:5px;font-weight:600}
+.upd-d{color:var(--ink-3,#8a8a8a);font-size:12px;white-space:nowrap}
+.upd-note{color:var(--ink-3,#8a8a8a);font-size:12.5px;line-height:1.55}
 </style>
 </head>
 <body>
@@ -5290,25 +5299,53 @@ function updateCheck(force){
     renderUpdate(UPD);
   }).catch(()=>{ if(body) body.textContent='확인하지 못했어요.'; });
 }
+function updWhen(v){
+  /* '2026-12-08T13:03:43Z'(UTC) 와 '2026-12-08 22:05:18'(로컬) 둘 다 받는다. */
+  if(!v) return '';
+  const s=String(v).trim();
+  const d=/Z$|[+-]\d\d:?\d\d$/.test(s) ? new Date(s) : new Date(s.replace(' ','T'));
+  if(isNaN(d.getTime())) return '';
+  const p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'.'+p(d.getMonth()+1)+'.'+p(d.getDate())+
+         ' '+p(d.getHours())+':'+p(d.getMinutes());
+}
 function renderUpdate(u){
   const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
   const btn=document.getElementById('upd-btn');
   if(!body||!tag||!btn) return;
   if(!u){ body.textContent='업데이트 정보를 받지 못했어요.'; return; }
   const inst=(u.installed||'모름'), lat=(u.latest||'?');
+  /* 커밋 해시만 보이면 어느 게 언제 것인지 알 수 없다. 날짜를 옆에 붙인다.
+     GitHub 커밋 시각(u.at, ISO·UTC)은 기기 시간대로, 설치 시각
+     (u.installed_at, 슬롯 version.json 의 로컬 시각)은 그대로 보여 준다. */
+  const latWhen=updWhen(u.at);
+  const instWhen=updWhen(u.installed_at);
+  const rows=
+    '<div class="upd-rows">'+
+      '<div class="upd-row">'+
+        '<span class="upd-k">설치된 버전</span>'+
+        '<span class="upd-v"><b>'+esc(inst)+'</b>'+
+          (instWhen?'<span class="upd-d">'+esc(instWhen)+'</span>':'')+'</span>'+
+      '</div>'+
+      '<div class="upd-row">'+
+        '<span class="upd-k">GitHub 최신</span>'+
+        '<span class="upd-v"><b>'+esc(lat)+'</b>'+
+          (latWhen?'<span class="upd-d">'+esc(latWhen)+'</span>':'')+'</span>'+
+      '</div>'+
+    '</div>';
   if(u.state==='current'){
     tag.textContent='최신'; tag.className='tag on';
-    body.innerHTML='지금 <b>'+esc(lat)+'</b> 를 쓰고 있어요. 최신입니다.';
+    body.innerHTML=rows+'<div class="upd-note">두 버전이 같아요. 최신입니다.</div>';
     btn.disabled=true; btn.textContent='최신';
   }else if(u.state==='behind'){
     tag.textContent='업데이트 있음'; tag.className='tag off';
-    body.innerHTML='지금 <b>'+esc(inst)+'</b> · GitHub 최신 <b>'+esc(lat)+'</b>'+
-      (u.message?'<br><span style="color:var(--ink-3)">'+esc(u.message)+'</span>':'');
+    body.innerHTML=rows+
+      '<div class="upd-note">'+(u.message?esc(u.message):'새 버전이 올라왔어요.')+'</div>';
     btn.disabled=false; btn.textContent='최신으로 업데이트';
   }else if(u.state==='unknown'){
     tag.textContent='버전 모름'; tag.className='tag';
-    body.innerHTML='설치 기록이 없어 지금 버전을 몰라요. GitHub 최신은 <b>'+esc(lat)+'</b> 입니다.<br>'+
-      '<span style="color:var(--ink-3)">업데이트를 누르면 최신본으로 맞춥니다.</span>';
+    body.innerHTML=rows+
+      '<div class="upd-note">설치 기록이 없어 지금 버전을 몰라요. 업데이트를 누르면 최신본으로 맞춥니다.</div>';
     btn.disabled=false; btn.textContent='최신으로 맞추기';
   }else{
     tag.textContent='확인 실패'; tag.className='tag';
@@ -7003,6 +7040,18 @@ def _update_state(force=False):
                 val.update(d)
         except Exception as e:
             val["reason"] = "%s: %s" % (type(e).__name__, str(e)[:80])
+    # 설치본이 언제 만들어졌는지 — 활성 슬롯의 version.json 에 적혀 있다.
+    #   "지금 X · 최신 Y" 만 보이면 둘 중 뭐가 언제 것인지 알 수 없다는 요청
+    #   (2026-12-08)으로 날짜를 함께 내려보낸다.
+    val["installed_at"] = ""
+    try:
+        vp = ROOT / "current" / "app" / "version.json"
+        vd = _json.loads(vp.read_text())
+        val["installed_at"] = str(vd.get("at") or "")
+        if not val.get("installed"):
+            val["installed"] = str(vd.get("commit") or "")
+    except Exception:
+        pass
     val["can_update"] = script.exists() and val.get("state") == "behind"
     _UPDATE_CACHE.update({"at": now, "val": val, "stamp": stamp_m})
     return val
