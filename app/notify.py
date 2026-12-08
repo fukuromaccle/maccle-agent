@@ -211,6 +211,127 @@ def line_ready() -> bool:
     return bool(line_token() and line_user_id())
 
 
+def _disp_width(s: str) -> int:
+    """터미널·모바일 고정폭에서 차지하는 폭. 한글·한자·이모지는 2칸."""
+    import unicodedata
+    w = 0
+    for ch in s:
+        if unicodedata.combining(ch):
+            continue
+        w += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return w
+
+
+def _pad(s: str, width: int) -> str:
+    return s + " " * max(0, width - _disp_width(s))
+
+
+def line_plain(text: str) -> str:
+    """라인은 마크다운을 못 그린다. 표·별표·구분선을 읽히는 평문으로 바꾼다.
+
+    2026-12-08 실제 사고: 베베메모 알림이 `| 시간 | 항목 |` 과 `**날짜**` 를
+    그대로 보내 라인에서 파이프와 별표가 날것으로 보였다.
+    """
+    import re
+    src = (text or "").replace("\r\n", "\n")
+    out = []
+    i = 0
+    lines = src.split("\n")
+
+    def is_table_row(ln):
+        t = ln.strip()
+        return t.startswith("|") and t.endswith("|") and t.count("|") >= 2
+
+    def cells(ln):
+        return [c.strip() for c in ln.strip().strip("|").split("|")]
+
+    def is_sep(ln):
+        t = ln.strip().strip("|")
+        return bool(t) and all(set(c.strip()) <= set(":- ") and c.strip() for c in t.split("|"))
+
+    while i < len(lines):
+        ln = lines[i]
+        # ── 표 ─────────────────────────────────────────────
+        if is_table_row(ln):
+            block = []
+            while i < len(lines) and is_table_row(lines[i]):
+                block.append(lines[i])
+                i += 1
+            rows = [cells(b) for b in block if not is_sep(b)]
+            if not rows:
+                continue
+            ncol = max(len(r) for r in rows)
+            rows = [r + [""] * (ncol - len(r)) for r in rows]
+            head, body = rows[0], rows[1:]
+            # 라인 폰은 글꼴이 가변폭이라 칸 맞춤이 어긋난다.
+            # 칸이 셋 이상이거나 긴 칸이 있으면 한 줄씩 풀어 쓴다.
+            wide = ncol >= 3 or any(_disp_width(c) > 10 for r in rows for c in r)
+            if wide:
+                for r in body or rows:
+                    first = r[0]
+                    rest = [c for c in r[1:] if c]
+                    if ncol >= 3 and len(rest) >= 2:
+                        # 첫 칸 = 머리(시간 등), 둘째 칸 = 이름, 나머지 = 내용
+                        name, detail = rest[0], " ".join(rest[1:])
+                        out.append(f"▸ {first} · {name}" if name else f"▸ {first}")
+                        if detail:
+                            out.append("   " + detail)
+                    elif rest:
+                        out.append(f"▸ {first}")
+                        for c in rest:
+                            out.append("   " + c)
+                    else:
+                        out.append(f"▸ {first}")
+            elif body:
+                widths = [max(_disp_width(r[c]) for r in rows) for c in range(ncol)]
+                widths = [min(w, 14) for w in widths]
+                def fmt(r):
+                    return "  ".join(_pad(r[c], widths[c]) for c in range(ncol)).rstrip()
+                out.append(fmt(head))
+                out.append("-" * min(_disp_width(fmt(head)), 30))
+                for r in body:
+                    out.append(fmt(r))
+            else:
+                out.extend("  ".join(r) for r in rows)
+            continue
+
+        # ── 제목 ───────────────────────────────────────────
+        m = re.match(r"^\s{0,3}(#{1,6})\s+(.*)$", ln)
+        if m:
+            t = m.group(2).strip()
+            out.append("")
+            out.append(t)
+            out.append("─" * min(_disp_width(t), 24))
+            i += 1
+            continue
+
+        # ── 구분선 ─────────────────────────────────────────
+        if re.match(r"^\s*([-*_])\1{2,}\s*$", ln):
+            out.append("─" * 16)
+            i += 1
+            continue
+
+        # ── 목록 ───────────────────────────────────────────
+        m = re.match(r"^(\s*)[-*+]\s+(.*)$", ln)
+        if m:
+            out.append(m.group(1) + "• " + m.group(2))
+            i += 1
+            continue
+
+        out.append(ln)
+        i += 1
+
+    t = "\n".join(out)
+    # 남은 인라인 서식 정리
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)     # 굵게
+    t = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"\1", t)  # 기울임
+    t = re.sub(r"__(.+?)__", r"\1", t)
+    t = re.sub(r"`([^`]+)`", r"\1", t)           # 코드
+    t = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1\n\2", t)  # 링크
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+
 def line(text: str, user_id=None) -> bool:
     """라인 Messaging API 로 푸시 메시지를 보낸다.
 
@@ -220,7 +341,7 @@ def line(text: str, user_id=None) -> bool:
     uid = user_id or line_user_id()
     if not tok or not uid:
         return False
-    t = (text or "").strip()
+    t = line_plain((text or "").strip())
     if not t:
         return False
     if len(t) > LINE_LIMIT:

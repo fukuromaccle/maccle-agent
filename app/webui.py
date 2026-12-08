@@ -2,6 +2,7 @@
 """맥미니 에이전트 — 채팅 UI (서버 저장, 새로고침해도 유지)."""
 import asyncio
 import json
+import subprocess
 import threading
 import os
 import time
@@ -22,6 +23,8 @@ import store
 # 인스턴스마다 데이터 자리가 다르다(게스트·데모는 AGENT_HOME 을 따로 받는다).
 import paths as _paths
 AGENT = _paths.HOME
+# 맥클 코드 루트(~/maccle). 업데이트 스크립트가 여기 있다.
+ROOT = Path(os.environ.get("MACCLE_ROOT") or (Path.home() / "maccle"))
 QUEUE = AGENT / "queue"
 OUT = AGENT / "out"
 HANDOFF = AGENT / "handoff"
@@ -5230,8 +5233,55 @@ function lineTest(){
     toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
   }).catch(()=>toast('확인하지 못했어요'));
 }
+let UPD=null;
+function updateCheck(force){
+  const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
+  if(force&&body){ body.textContent='GitHub 에 물어보는 중…'; if(tag){tag.textContent='확인 중…';tag.className='tag';} }
+  fetch(force?'/api/update/check':'/api/settings',{method:force?'POST':'GET'}).then(r=>r.json()).then(d=>{
+    UPD = force ? d : (d.update||null);
+    renderUpdate(UPD);
+  }).catch(()=>{ if(body) body.textContent='확인하지 못했어요.'; });
+}
+function renderUpdate(u){
+  const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
+  const btn=document.getElementById('upd-btn');
+  if(!body||!tag||!btn) return;
+  if(!u){ body.textContent='업데이트 정보를 받지 못했어요.'; return; }
+  const inst=(u.installed||'모름'), lat=(u.latest||'?');
+  if(u.state==='current'){
+    tag.textContent='최신'; tag.className='tag on';
+    body.innerHTML='지금 <b>'+esc(lat)+'</b> 를 쓰고 있어요. 최신입니다.';
+    btn.disabled=true; btn.textContent='최신';
+  }else if(u.state==='behind'){
+    tag.textContent='업데이트 있음'; tag.className='tag off';
+    body.innerHTML='지금 <b>'+esc(inst)+'</b> · GitHub 최신 <b>'+esc(lat)+'</b>'+
+      (u.message?'<br><span style="color:var(--ink-3)">'+esc(u.message)+'</span>':'');
+    btn.disabled=false; btn.textContent='최신으로 업데이트';
+  }else if(u.state==='unknown'){
+    tag.textContent='버전 모름'; tag.className='tag';
+    body.innerHTML='설치 기록이 없어 지금 버전을 몰라요. GitHub 최신은 <b>'+esc(lat)+'</b> 입니다.<br>'+
+      '<span style="color:var(--ink-3)">업데이트를 누르면 최신본으로 맞춥니다.</span>';
+    btn.disabled=false; btn.textContent='최신으로 맞추기';
+  }else{
+    tag.textContent='확인 실패'; tag.className='tag';
+    body.textContent='GitHub 에 닿지 못했어요. 인터넷을 확인하고 다시 확인을 눌러 주세요.';
+    btn.disabled=true;
+  }
+}
+function updateAsk(){
+  const lat=(UPD&&UPD.latest)||'최신';
+  if(!confirm('GitHub 최신본('+lat+')으로 업데이트할까요?\n\n지금 도는 코드는 그대로 두고, 검사를 통과한 뒤에만 바뀝니다. 검사에 실패하면 자동으로 되돌아갑니다. 대화·기억·설정은 건드리지 않습니다.')) return;
+  const btn=document.getElementById('upd-btn'), body=document.getElementById('upd-body');
+  btn.disabled=true; btn.textContent='업데이트 중…';
+  if(body) body.textContent='받아서 검사하는 중이에요. 1~3분쯤 걸립니다.';
+  fetch('/api/update/apply',{method:'POST'}).then(r=>r.json()).then(j=>{
+    if(j.ok){ toast('업데이트했어요. 화면을 새로 고칩니다'); setTimeout(()=>location.reload(),1200); }
+    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); updateCheck(true); }
+  }).catch(()=>{ toast('업데이트하지 못했어요'); updateCheck(true); });
+}
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
+    renderUpdate(d.update||null);
     const logins = d.logins.length ? d.logins.map(l=>
       '<div class="kv"><span class="k"><b>'+esc(l.service)+'</b>'+
         (l.account?'<br><span style="font-weight:400;color:var(--ink-3)">'+esc(l.account)+'</span>':'')+'</span>'+
@@ -5354,6 +5404,15 @@ function loadSettings(){
             :'아직 설정 전이에요.')+
         '</div>'+
         '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
+      '</div>'+
+      '<div class="card" id="upd-card">'+
+        '<div class="card-h"><div class="card-t">맥클 업데이트</div>'+
+          '<span class="tag" id="upd-tag">확인 중…</span></div>'+
+        '<div class="card-m" id="upd-body">GitHub 최신본과 비교하고 있어요.</div>'+
+        '<div class="field" style="gap:8px;margin-top:10px">'+
+          '<button class="btn primary" id="upd-btn" style="width:auto" onclick="updateAsk()" disabled>업데이트</button>'+
+          '<button class="btn ghost" style="width:auto" onclick="updateCheck(true)">다시 확인</button>'+
+        '</div>'+
       '</div>'+
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
@@ -6835,6 +6894,69 @@ def warm_model(model):
         pass
 
 
+_UPDATE_CACHE = {"at": 0.0, "val": None}
+
+
+def _update_state(force=False):
+    """지금 설치된 커밋과 GitHub 최신 커밋을 비교한다.
+
+    파일·네트워크만 본다. 아무것도 바꾸지 않는다. 10분 캐시.
+    """
+    import json as _json
+    import subprocess
+    import time as _t
+    now = _t.time()
+    if not force and _UPDATE_CACHE["val"] and now - _UPDATE_CACHE["at"] < 600:
+        return _UPDATE_CACHE["val"]
+    script = ROOT / "scripts" / "update_check.sh"
+    val = {"ok": False, "state": "unknown", "installed": "", "latest": "",
+           "message": "", "at": ""}
+    if script.exists():
+        try:
+            p = subprocess.run(["/bin/bash", str(script), "--json"],
+                               capture_output=True, text=True, timeout=20)
+            d = _json.loads((p.stdout or "{}").strip() or "{}")
+            if isinstance(d, dict):
+                val.update(d)
+        except Exception as e:
+            val["reason"] = "%s: %s" % (type(e).__name__, str(e)[:80])
+    val["can_update"] = script.exists() and val.get("state") == "behind"
+    _UPDATE_CACHE.update({"at": now, "val": val})
+    return val
+
+
+@app.post("/api/update/check")
+def api_update_check():
+    """'다시 확인' — 캐시를 버리고 GitHub 를 새로 본다."""
+    return _update_state(force=True)
+
+
+@app.post("/api/update/apply")
+def api_update_apply():
+    """원클릭 업데이트. 대기 슬롯에 받아 검사·전환한다(실패하면 자동 롤백)."""
+    script = ROOT / "scripts" / "update_apply.sh"
+    if not script.exists():
+        return JSONResponse({"ok": False, "reason": "업데이트 스크립트가 없어요"})
+    st = _update_state(force=True)
+    if st.get("state") == "current":
+        return JSONResponse({"ok": True, "state": "current",
+                             "reason": "이미 최신이에요"})
+    try:
+        p = subprocess.run(["/bin/bash", str(script)],
+                           capture_output=True, text=True, timeout=300)
+        out = (p.stdout or "").strip().splitlines()
+        last = out[-1] if out else ""
+        _UPDATE_CACHE["at"] = 0.0
+        return JSONResponse({"ok": last.startswith("UPDATED") or
+                                     last.startswith("ALREADY_CURRENT"),
+                             "result": last,
+                             "tail": "\n".join(out[-6:])})
+    except subprocess.TimeoutExpired:
+        return JSONResponse({"ok": False, "reason": "시간이 오래 걸려요. 잠시 뒤 설정에서 다시 확인해 주세요."})
+    except Exception as e:
+        return JSONResponse({"ok": False, "reason": "%s: %s" % (type(e).__name__, str(e)[:100])})
+
+
 @app.get("/api/settings")
 def api_settings():
     logins = []
@@ -6849,7 +6971,8 @@ def api_settings():
         _lt = _lu = False
     return {"keyOk": has_key(), "msgCount": len(store.read_messages(99999)),
             "logins": logins,
-            "line": {"token": _lt, "user": _lu, "ready": _lt and _lu}}
+            "line": {"token": _lt, "user": _lu, "ready": _lt and _lu},
+            "update": _update_state()}
 
 
 @app.post("/api/cred")

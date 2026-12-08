@@ -4795,8 +4795,55 @@ function lineTest(){
     toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
   }).catch(()=>toast('확인하지 못했어요'));
 }
+let UPD=null;
+function updateCheck(force){
+  const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
+  if(force&&body){ body.textContent='GitHub 에 물어보는 중…'; if(tag){tag.textContent='확인 중…';tag.className='tag';} }
+  fetch(force?'/api/update/check':'/api/settings',{method:force?'POST':'GET'}).then(r=>r.json()).then(d=>{
+    UPD = force ? d : (d.update||null);
+    renderUpdate(UPD);
+  }).catch(()=>{ if(body) body.textContent='확인하지 못했어요.'; });
+}
+function renderUpdate(u){
+  const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
+  const btn=document.getElementById('upd-btn');
+  if(!body||!tag||!btn) return;
+  if(!u){ body.textContent='업데이트 정보를 받지 못했어요.'; return; }
+  const inst=(u.installed||'모름'), lat=(u.latest||'?');
+  if(u.state==='current'){
+    tag.textContent='최신'; tag.className='tag on';
+    body.innerHTML='지금 <b>'+esc(lat)+'</b> 를 쓰고 있어요. 최신입니다.';
+    btn.disabled=true; btn.textContent='최신';
+  }else if(u.state==='behind'){
+    tag.textContent='업데이트 있음'; tag.className='tag off';
+    body.innerHTML='지금 <b>'+esc(inst)+'</b> · GitHub 최신 <b>'+esc(lat)+'</b>'+
+      (u.message?'<br><span style="color:var(--ink-3)">'+esc(u.message)+'</span>':'');
+    btn.disabled=false; btn.textContent='최신으로 업데이트';
+  }else if(u.state==='unknown'){
+    tag.textContent='버전 모름'; tag.className='tag';
+    body.innerHTML='설치 기록이 없어 지금 버전을 몰라요. GitHub 최신은 <b>'+esc(lat)+'</b> 입니다.<br>'+
+      '<span style="color:var(--ink-3)">업데이트를 누르면 최신본으로 맞춥니다.</span>';
+    btn.disabled=false; btn.textContent='최신으로 맞추기';
+  }else{
+    tag.textContent='확인 실패'; tag.className='tag';
+    body.textContent='GitHub 에 닿지 못했어요. 인터넷을 확인하고 다시 확인을 눌러 주세요.';
+    btn.disabled=true;
+  }
+}
+function updateAsk(){
+  const lat=(UPD&&UPD.latest)||'최신';
+  if(!confirm('GitHub 최신본('+lat+')으로 업데이트할까요?\n\n지금 도는 코드는 그대로 두고, 검사를 통과한 뒤에만 바뀝니다. 검사에 실패하면 자동으로 되돌아갑니다. 대화·기억·설정은 건드리지 않습니다.')) return;
+  const btn=document.getElementById('upd-btn'), body=document.getElementById('upd-body');
+  btn.disabled=true; btn.textContent='업데이트 중…';
+  if(body) body.textContent='받아서 검사하는 중이에요. 1~3분쯤 걸립니다.';
+  fetch('/api/update/apply',{method:'POST'}).then(r=>r.json()).then(j=>{
+    if(j.ok){ toast('업데이트했어요. 화면을 새로 고칩니다'); setTimeout(()=>location.reload(),1200); }
+    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); updateCheck(true); }
+  }).catch(()=>{ toast('업데이트하지 못했어요'); updateCheck(true); });
+}
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
+    renderUpdate(d.update||null);
     const logins = d.logins.length ? d.logins.map(l=>
       '<div class="kv"><span class="k"><b>'+esc(l.service)+'</b>'+
         (l.account?'<br><span style="font-weight:400;color:var(--ink-3)">'+esc(l.account)+'</span>':'')+'</span>'+
@@ -4919,6 +4966,15 @@ function loadSettings(){
             :'아직 설정 전이에요.')+
         '</div>'+
         '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
+      '</div>'+
+      '<div class="card" id="upd-card">'+
+        '<div class="card-h"><div class="card-t">맥클 업데이트</div>'+
+          '<span class="tag" id="upd-tag">확인 중…</span></div>'+
+        '<div class="card-m" id="upd-body">GitHub 최신본과 비교하고 있어요.</div>'+
+        '<div class="field" style="gap:8px;margin-top:10px">'+
+          '<button class="btn primary" id="upd-btn" style="width:auto" onclick="updateAsk()" disabled>업데이트</button>'+
+          '<button class="btn ghost" style="width:auto" onclick="updateCheck(true)">다시 확인</button>'+
+        '</div>'+
       '</div>'+
       '<div class="card">'+
         '<div class="card-h"><div class="card-t">저장된 로그인</div></div>'+
