@@ -70,7 +70,11 @@ _SIMPLE = re.compile(
     r"좋아|좋아요|알겠어|알겠습니다|그래|맞아|맞아요|ㅇㅋ|굿|수고했어|수고|잘했어)"
     r"[.!~]*$", re.I)
 
-# 순수 산수.
+# 순수 산수. 기호뿐 아니라 한국어 셈말도 받는다.
+#   2026-12-09 신고: "7 곱하기 8은?" 이 산수로 안 잡혀 main(3.8-flash)으로 갔다.
+_KW_ARITH = re.compile(
+    r"(곱하기|나누기|더하기|빼기|곱한|나눈|더한|뺀|제곱|퍼센트|프로)"
+    r"|(\d+\s*(곱하기|나누기|더하기|빼기)\s*\d+)")
 _ARITH = re.compile(r"^\s*[-+*/()\d\s.]+?\s*(는|은|이|가)?\s*\??\s*"
                     r"(얼마|뭐야|뭔가요|계산해줘)?\s*\??\s*$")
 
@@ -105,7 +109,8 @@ def signals(text, has_files=False, resume=False):
         "need_deep": _has(head, DEEP_WORDS),
         "local_tool": _has(head, LOCAL_TOOL_WORDS) or bool(_SIMPLE.match(head)),
         "read_only": _has(head, READ_ONLY),
-        "arith": bool(_ARITH.match(head)) and any(c.isdigit() for c in head),
+        "arith": ((bool(_ARITH.match(head)) and any(c.isdigit() for c in head))
+                  or (bool(_KW_ARITH.search(head)) and any(c.isdigit() for c in head))),
         "followup": bool(_FOLLOWUP.match(head)) and len(head) <= 40,
         "len": len(head),
     }
@@ -145,6 +150,12 @@ def decide(goal, has_files=False, engine=None, resume=False,
     # ④ 기억·대화 조회 → main. 절대 nano 로 떨어지면 안 된다.
     if s["need_memory"]:
         return "main", "memory->main"
+
+    # ④-b 순수 산수 → nano. '얼마'가 약한 웹 신호라 웹 판정에 먼저 걸리면
+    #   "12 빼기 4는 얼마야?" 가 main 으로 새어 비싼 모델을 쓴다(2026-12-09).
+    #   셈말과 숫자가 함께 있으면 웹보다 산수를 먼저 본다.
+    if s["arith"] and not s["has_url"] and not s["fresh_strong"]:
+        return "nano", "pure_text"
 
     # ⑤ 웹 신호.
     if s["has_url"] or s["need_fresh"]:
