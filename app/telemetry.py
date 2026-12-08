@@ -60,7 +60,8 @@ def _price(model, prompt, cached, out, thoughts=0):
             billable_out * p["out"]) / 1_000_000.0
 
 
-def log_gemini(resp, model, caller="", job_id=None, step=None):
+def log_gemini(resp, model, caller="", job_id=None, step=None,
+               route_tier=None, route_reason=None):
     """Gemini 응답(dict)에서 토큰 사용량을 뽑아 기록한다."""
     try:
         um = (resp or {}).get("usageMetadata") or {}
@@ -81,12 +82,18 @@ def log_gemini(resp, model, caller="", job_id=None, step=None):
             "thoughts": thoughts,
             "cost_usd": _price(model, prompt, cached, out, thoughts),
         }
+        # 어떤 규칙으로 이 계층이 골라졌는지 남긴다(나중에 추적).
+        if route_tier:
+            rec["route_tier"] = route_tier
+        if route_reason:
+            rec["route_reason"] = route_reason
         _append(rec)
     except Exception:
         pass
 
 
-def log_local(resp, model, caller="", job_id=None, step=None):
+def log_local(resp, model, caller="", job_id=None, step=None,
+              route_tier=None, route_reason=None):
     """ollama 응답(dict)에서 토큰 사용량을 뽑아 기록한다."""
     try:
         prompt = resp.get("prompt_eval_count")
@@ -104,6 +111,10 @@ def log_local(resp, model, caller="", job_id=None, step=None):
             "thoughts": None,
             "cost_usd": 0.0,
         }
+        if route_tier:
+            rec["route_tier"] = route_tier
+        if route_reason:
+            rec["route_reason"] = route_reason
         _append(rec)
     except Exception:
         pass

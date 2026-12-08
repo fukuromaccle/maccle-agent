@@ -887,7 +887,8 @@ THINKING_BUDGET = {
 
 
 def gemini_call(model, contents, sys_prompt=SYSTEM, tools=None,
-                caller="agent", job_id=None, step=None):
+                caller="agent", job_id=None, step=None,
+                route_tier=None, route_reason=None):
     key = gemini_key()
     if not key:
         raise RuntimeError("Gemini API 키가 없습니다. 웹 콘솔 /key 에서 등록하세요.")
@@ -921,7 +922,9 @@ def gemini_call(model, contents, sys_prompt=SYSTEM, tools=None,
         if r.status_code == 200:
             data = r.json()
             telemetry.log_gemini(data, model, caller=caller,
-                                 job_id=job_id, step=step)
+                                 job_id=job_id, step=step,
+                                 route_tier=route_tier,
+                                 route_reason=route_reason)
             return data
         if r.status_code in (429, 500, 502, 503, 504):
             last = f"Gemini {r.status_code}: {r.text[:200]}"
@@ -969,7 +972,8 @@ OLLAMA_TOOLS = [{"type": "function", "function": t} for t in TOOL_DECLS]
 OLLAMA_TOOLS_SHORT = [{"type": "function", "function": t} for t in local_tools(TOOL_DECLS)]
 
 
-def ollama_call(model, messages, job_id=None, step=None):
+def ollama_call(model, messages, job_id=None, step=None,
+                route_tier=None, route_reason=None):
     """로컬 모델 호출.
 
     로컬 모델은 처음 부를 때 모델을 메모리에 올리는 데만 수 분이 걸린다.
@@ -991,7 +995,9 @@ def ollama_call(model, messages, job_id=None, step=None):
                 r.raise_for_status()
                 data = r.json()
                 telemetry.log_local(data, model, caller="agent",
-                                    job_id=job_id, step=step)
+                                    job_id=job_id, step=step,
+                                    route_tier=route_tier,
+                                    route_reason=route_reason)
                 return data
         except (httpx.ReadTimeout, httpx.ConnectTimeout) as e:
             last = e
@@ -1481,7 +1487,8 @@ def _strip_finish_text(said):
 
 
 def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
-        job_id=None, resume=False, images=None, restricted=False):
+        job_id=None, resume=False, images=None, restricted=False,
+        route_tier="", route_reason="", pure_text=False):
     HANDOFF.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     # 지난 작업이 남긴 '다음 제안'이 이번 작업에 붙지 않게 비운다.
@@ -1553,6 +1560,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             # 정적 블록만 systemInstruction 에 두면 Gemini 의 암묵적 캐시가 매번 적중한다.
             cat = store.skills_catalog()
             sys_prompt = SYSTEM + "\n\n[성격]\n" + store.read_persona()
+            if pure_text:
+                # 도구를 묶지 않은 순수 텍스트 작업(산수·번역·주어진 글 요약).
+                #   검색·지어내기를 막고, 주어진 것만으로 답하게 한다.
+                sys_prompt += ("\n\n[이번 작업 방식]\n"
+                               "지금은 도구가 없다. 검색하거나 지어내지 말고, "
+                               "사용자가 준 내용과 네가 아는 것만으로 답하라. "
+                               "모르면 모른다고 밝혀라. 답만 짧게 써라.")
             if cat:
                 sys_prompt += ("\n\n[쓸 수 있는 절차서]\n" + cat +
                                "\n맞는 일이면 skill(이름) 로 먼저 읽고 그 순서대로 해라.")
@@ -1739,9 +1753,12 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     contents.append({"role": "user", "parts": parts})
                     resp = gemini_call(model, prune_contents(contents, step=step),
                                        sys_prompt,
-                                       tools=(GUEST_TOOLS if restricted else TOOLS),
+                                       tools=([] if pure_text else
+                                              (GUEST_TOOLS if restricted else TOOLS)),
                                        caller=("guest" if restricted else "agent"),
-                                       job_id=job_id, step=step)
+                                       job_id=job_id, step=step,
+                                       route_tier=route_tier,
+                                       route_reason=route_reason)
                     cand = (resp.get("candidates") or [{}])[0]
                     mparts = (cand.get("content") or {}).get("parts") or []
                     call = None
@@ -1765,7 +1782,9 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     name, args = call.get("name"), (call.get("args") or {})
                 else:
                     messages.append({"role": "user", "content": prompt})
-                    resp = ollama_call(model, messages, job_id=job_id, step=step)
+                    resp = ollama_call(model, messages, job_id=job_id, step=step,
+                                       route_tier=route_tier,
+                                       route_reason=route_reason)
                     m = resp.get("message", {})
                     tcs = m.get("tool_calls") or []
                     if not tcs:
@@ -2629,14 +2648,17 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             if use_gemini:
                 contents.append({"role": "user", "parts": [{"text": _ask}]})
                 resp = gemini_call(model, prune_contents(contents, step=max_steps + 1), sys_prompt,
-                                   tools=TOOLS, caller="agent", job_id=job_id,
-                                   step=max_steps + 1)
+                                   tools=([] if pure_text else TOOLS), caller="agent",
+                                   job_id=job_id, step=max_steps + 1,
+                                   route_tier=route_tier, route_reason=route_reason)
                 cand = (resp.get("candidates") or [{}])[0]
                 salvage = "".join(pt.get("text", "") for pt in
                                   ((cand.get("content") or {}).get("parts") or [])).strip()
             else:
                 messages.append({"role": "user", "content": _ask})
-                resp = ollama_call(model, messages, job_id=job_id, step=max_steps + 1)
+                resp = ollama_call(model, messages, job_id=job_id, step=max_steps + 1,
+                                   route_tier=route_tier,
+                                   route_reason=route_reason)
                 salvage = ((resp.get("message") or {}).get("content") or "").strip()
         except Exception as e:
             emit("log", text="마무리 답을 쓰지 못했습니다(%s)" % type(e).__name__)

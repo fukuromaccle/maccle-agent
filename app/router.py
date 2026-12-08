@@ -1,142 +1,187 @@
 #!/usr/bin/env python3
-"""0ms 규칙 기반 모델 라우터.
+"""0ms 규칙 기반 모델 라우터 — 의도 신호(Signal) 조합 방식.
 
-목표: 값싼 로컬 모델로 충분한 일은 로컬로, 조금이라도 판단이 필요한 일은 API로.
-LLM 분류기는 쓰지 않는다(20토큰 판정에 15GB 모델을 깨울 이유가 없다).
+2026-12-09 개편: 단순 낱말 순서 매칭에서 '7가지 신호 추출 → 조합 규칙'으로 바꿨다.
+LLM 분류기는 여전히 쓰지 않는다(20토큰 판정에 15GB 모델을 깨울 이유가 없다).
 
-판정은 '확실히 로컬이어도 되는 것'만 로컬로 보내고 나머지는 전부 API로 보낸다.
-잘못 로컬로 보내면 사용자는 느리고 엉뚱한 답을 받으므로, 기본값은 API다.
+핵심 원칙
+  · 확실히 가벼운 일만 싼 계층으로 보낸다. 애매하면 위(비싼 쪽)로 올린다.
+  · 잘못 싼 계층으로 보내면 사용자는 느리거나 지어낸 답을 받는다.
+  · 신호를 먼저 뽑고, 그 조합으로 계층을 정한다. 순서 의존을 없앤다.
 """
 import re
 
-# 로컬로 보내도 되는 비브라우저 도구 요청(단어가 있으면 로컬 후보)
+# ────────────────────────────────────────────────────────────
+# 신호 사전
+# ────────────────────────────────────────────────────────────
+
+# 외부 최신 정보가 필요한 '강한' 신호 — 이게 있으면 로컬로 보내면 안 된다.
+STRONG_FRESH = (
+    "뉴스", "속보", "최신", "요즘", "현재", "실시간", "시세", "환율", "주가",
+    "검색", "찾아봐", "찾아 줘", "찾아줘", "알아봐", "알아 봐",
+    "열어", "사이트", "홈페이지", "페이지", "웹", "인터넷", "링크", "유튜브",
+    "네이버", "구글", "쿠팡", "인스타", "당근", "카카오", "크롬", "브라우저",
+    "다운로드", "업로드",
+)
+# '조회·확인' 정도의 약한 신호. 로컬 개인 도구보다 우선하지 않는다.
+WEAK_FRESH = ("조회", "확인해", "확인해줘", "몇 시", "언제", "얼마", "무엇", "뭐야")
+
+# 상태를 바꾸거나 사람 계정·돈이 걸린 실행.
+ACTION_WORDS = (
+    "로그인", "인증", "공동인증", "간편인증", "본인인증", "결제", "구매", "주문",
+    "신청", "제출", "예약 걸", "예약해", "예매", "취소해", "해지", "보내줘",
+    "보내 줘", "전송", "등록해", "수정해", "삭제해", "올려줘", "올려 줘",
+    "그림 그려", "앱 만들어", "미니앱", "셀프 업데이트", "업데이트해",
+    "전자소송", "실손", "민원", "홈택스", "정부24", "고용24", "건보",
+    "송금", "이체", "장바구니", "배송",
+)
+
+# 과거 대화·저장된 기억을 뒤져야 하는 일.
+MEMORY_WORDS = (
+    "지난", "어제", "아까", "이전", "대화", "기록", "기억", "메모",
+    "예약 목록", "내 예약", "목표", "저번", "전에 말한", "앞서",
+)
+
+# 고난도 추론·작성·분석.
+DEEP_WORDS = (
+    "보고서", "기획안", "심층", "심층분석", "분석", "비교 분석", "비교분석",
+    "비교표", "비교 보고서", "설계", "아키텍처", "코드 짜", "코드 작성",
+    "리팩터링", "디버깅", "알고리즘", "법률", "법적", "세무", "부가세",
+    "세금 계산", "절세", "계약서", "약관 검토", "소송", "전략", "제안서",
+    "백서", "문서 만들어",
+)
+
+# 로컬 개인 도구로 끝나는 일(브라우저 불필요).
 LOCAL_TOOL_WORDS = (
-    "날씨", "기온", "미세먼지", "우산",
-    "일정", "캘린더", "스케줄", "약속 잡아",
-    "기억해", "기억해줘", "잊지 마", "메모해",
-    "내 예약", "예약 뭐", "예약 목록",
-    "누수 점검", "내부 점검", "상태 점검",
+    "날씨", "기온", "미세먼지", "우산", "캘린더", "일정", "스케줄",
+    "기억해", "기억해줘", "잊지 마", "메모해", "누수 점검", "내부 점검",
+    "상태 점검", "약속 잡아",
 )
 
-# 브라우저·웹이 필요한 신호 — 하나라도 있으면 무조건 API
-WEB_WORDS = (
-    "http://", "https://", "www.", ".com", ".co.kr", ".net", ".org", ".io",
-    "사이트", "홈페이지", "페이지", "웹", "인터넷", "검색", "찾아봐", "찾아 줘",
-    "열어", "접속", "로그인", "클릭", "누를", "입력해", "다운로드", "업로드",
-    "주문", "결제", "구매", "장바구니", "배송", "예약해", "예매", "취소해",
-    "캡차", "보안문자", "인증", "공인인증", "본인인증",
-    "네이버", "구글", "쿠팡", "유튜브", "인스타", "당근", "카카오",
-    "정부24", "홈택스", "고용24", "건보", "민원",
-    "크롬", "브라우저", "화면", "스크린샷",
+# 단순 읽기·조회성 — 웹이 필요해도 lite 로 충분한 낱말.
+READ_ONLY = (
+    "요약", "번역", "제목", "뉴스", "속보", "환율", "시세", "주가",
+    "검색", "알려줘", "알려 줘", "뭐야", "무엇", "읽어", "보여줘",
 )
 
-# 짧은 답장·단순 대화 신호
-_SIMPLE = re.compile(r"^(네|예|아니|아니요|응|웅|고마워|고맙습니다|땡큐|오케이|ok|"
-                     r"좋아|좋아요|알겠어|알겠습니다|그래|맞아|맞아요|ㅇㅋ|굿)[.!~]*$",
-                     re.I)
+# 짧은 맞장구.
+_SIMPLE = re.compile(
+    r"^(네|예|아니|아니요|응|웅|고마워|고맙습니다|땡큐|오케이|ok|"
+    r"좋아|좋아요|알겠어|알겠습니다|그래|맞아|맞아요|ㅇㅋ|굿|수고했어|수고|잘했어)"
+    r"[.!~]*$", re.I)
 
-SHORT_LIMIT = 30
+# 순수 산수.
+_ARITH = re.compile(r"^\s*[-+*/()\d\s.]+?\s*(는|은|이|가)?\s*\??\s*"
+                    r"(얼마|뭐야|뭔가요|계산해줘)?\s*\??\s*$")
 
-# 짧은 산수 — 26B 로컬이 "1+5는?" 에 "60" 이라 답한 전례가 있어 중간 티어로 보낸다.
-_ARITH = re.compile(r"^\s*[-+*/()\d\s.]+\s*(는|은|이|가)?\s*\??\s*(얼마|뭐야|뭔가요)?\s*\??\s*$")
+# 후속 지시(직전 맥락을 잇는 짧은 말).
+_FOLLOWUP = re.compile(
+    r"^(이거|그거|저거|이걸|그걸|방금|아까|위에|그 내용|그거를|"
+    r"더 |좀 더|다시 |표로|목록으로|짧게|길게|자세히|풀어서|"
+    r"반말로|존댓말로|영어로|한국어로|두 번째|세 번째|첫 번째)")
 
 
-def _has_any(text, words):
+def _has(text, words):
     return any(w in text for w in words)
 
 
-# 중간 티어(flash-lite) 신호 — 인증·결제·폼 작성이 없는 단순 정보 작업.
-# 2026-12-08: 로컬 → 중간 → 메인 3단. 26B 는 "1+5는?" 에 "60" 이라 답한 전례가 있어
-# 계산·검색은 로컬로 보내지 않는다.
-LITE_WORDS = (
-    "번역", "요약", "정리해", "알려줘", "알려 줘", "뭐야", "무엇", "언제", "얼마",
-    "계산", "더해", "빼", "곱", "제목",
-)
-# 고난도 — 작성·분석·설계·법률·세무. 오탐을 막으려고 '명확한 일감' 낱말만 둔다.
-# 단순 조회("뉴스 검색"·"날씨")가 여기 걸리면 비싼 모델로 새므로 넣지 않는다.
-PRO_WORDS = (
-    "보고서", "심층 분석", "심층분석", "비교 분석", "비교 정리", "비교 보고서",
-    "설계해", "설계하", "아키텍처", "기획안", "전략", "제안서",
-    "법률", "법적", "세무", "세금 계산", "절세", "계약서", "약관 검토",
-    "코드 짜", "코드 작성", "리팩터링", "디버깅", "알고리즘",
-    "문서 만들어", "보고서 정리", "백서",
-)
+def signals(text, has_files=False, resume=False):
+    """문장에서 의도 신호를 뽑는다. 0ms."""
+    t = (text or "").strip()
+    head = t.split("[앞선 대화]")[0].strip()
+    low = head.lower()
 
-# 실제 실행(사람 계정·돈이 걸린 일). Pro 보다 main 이 안전하다.
-EXEC_WORDS = (
-    "로그인", "인증", "공동인증", "간편인증", "본인인증", "결제", "구매", "주문",
-    "신청", "제출", "예약해", "예매", "전자소송", "실손", "민원", "홈택스",
-    "정부24", "고용24", "건보", "송금", "이체",
-)
-
-# 반드시 메인으로 — 인증·결제·신청·문서 생성
-MAIN_WORDS = (
-    "로그인", "인증", "공동인증", "간편인증", "본인인증", "결제", "구매", "주문",
-    "신청", "제출", "예약해", "예매", "전자소송", "실손", "민원", "홈택스",
-    "정부24", "고용24", "건보", "카드", "송금", "이체",
-    "만들어", "작성해", "문서", "보고서", "발표", "미니앱",
-)
+    has_url = bool(re.search(r"https?://|www\.|\.(com|co\.kr|go\.kr|net|org|io)\b", low))
+    strong_fresh = _has(head, STRONG_FRESH)
+    weak_fresh = _has(head, WEAK_FRESH)
+    return {
+        "has_file": bool(has_files),
+        "resume": bool(resume),
+        "has_url": has_url,
+        "need_fresh": strong_fresh or weak_fresh,
+        "fresh_strong": strong_fresh,
+        "need_action": _has(head, ACTION_WORDS),
+        "need_memory": _has(head, MEMORY_WORDS),
+        "need_deep": _has(head, DEEP_WORDS),
+        "local_tool": _has(head, LOCAL_TOOL_WORDS) or bool(_SIMPLE.match(head)),
+        "read_only": _has(head, READ_ONLY),
+        "arith": bool(_ARITH.match(head)) and any(c.isdigit() for c in head),
+        "followup": bool(_FOLLOWUP.match(head)) and len(head) <= 40,
+        "len": len(head),
+    }
 
 
-def decide(goal, has_files=False, engine=None):
-    """(mode, reason) 를 돌려준다.
+def decide(goal, has_files=False, engine=None, resume=False,
+           prev_tier=None, prev_age=None):
+    """(tier, reason) 를 돌려준다.
 
-    mode 는 5계층: 'local' | 'nano' | 'lite' | 'main' | 'pro'.
-    (예전 이름 'api' 는 'main' 의 옛 이름이다. 부르는 쪽이 둘 다 받게 한다.)
+    tier 는 5계층: 'local' | 'nano' | 'lite' | 'main' | 'pro'.
+    reason 은 '무엇으로 판정했는지'를 남기는 짧은 표식이다(로그·추적용).
 
-    engine 은 engine.json 내용(dict). mode 가 'api'/'local' 로 고정돼 있으면
-    라우팅하지 않고 그 값을 따른다.
+    prev_tier/prev_age 는 직전 어시스턴트 턴의 계층과 경과 초.
+    짧은 후속 발화는 그 계층을 물려받는다(맥락 상속).
     """
     eng = engine or {}
     fixed = (eng.get("mode") or "").lower()
     if fixed in ("api", "local"):
-        return fixed, "설정에서 고정: " + fixed
+        return fixed, "고정:" + fixed
 
-    g = (goal or "").strip()
-    # 붙은 문서·사진이 있으면 읽고 판단해야 한다 → API
-    if has_files:
-        return "api", "첨부 파일이 있음"
-    if not g:
-        return "api", "빈 목표"
-    # 지난 대화까지 붙은 목표는 앞부분(이번에 시킨 말)만 본다
-    head = g.split("[앞선 대화]")[0].strip()
+    s = signals(goal, has_files=has_files, resume=resume)
 
-    # ① Pro — 고난도 일감.
-    #    단 '인증·결제·주문' 같은 실제 실행이 섞여 있으면 main 이 맞다.
-    #    (MAIN_WORDS 에는 '보고서·문서'처럼 작성 낱말도 같이 있어서, 그것까지
-    #     실행으로 보면 Pro 가 영영 안 걸린다. 실행 낱말만 따로 본다.)
-    if _has_any(head, PRO_WORDS) and not _has_any(head, EXEC_WORDS):
-        return "pro", "고난도 작성·분석·설계"
-    # ② Main — 인증·결제·신청·문서 생성, 웹 조작
-    if _has_any(head, MAIN_WORDS):
-        return "main", "인증·결제·신청·문서 생성"
-    if _has_any(head, WEB_WORDS):
-        # 단순 조회·읽기·번역·요약이면 경량 웹 계층으로 내린다.
-        if _has_any(head, LITE_WORDS):
-            return "lite", "단순 웹 조회·요약"
-        return "main", "웹·브라우저가 필요"
-    if "예약" in head and "내 예약" not in head:
-        return "main", "예약은 판단이 필요"
-    # ④ Local — 확실한 비브라우저 개인 도구, 짧은 맞장구
-    if _SIMPLE.match(head):
-        return "local", "짧은 답장"
-    if _has_any(head, LOCAL_TOOL_WORDS):
-        return "local", "비브라우저 로컬 도구"
-    # ⑤ Nano — 계산·번역·요약처럼 정답이 분명한 짧은 텍스트.
-    #    로컬은 계산을 틀린 전례가 있어(2026-12-07 "1+5는?"→"60") 여기로 보낸다.
-    if _ARITH.match(head) and any(ch.isdigit() for ch in head):
-        return "nano", "짧은 계산"
-    if _has_any(head, LITE_WORDS) and len(head) <= 80:
-        return "nano", "짧은 질의·계산"
-    # 그 밖(판단 필요) — main. 비싼 pro 를 기본값으로 두지 않는다.
-    return "main", "그 밖(판단 필요)"
+    # ① 첨부·재개 → main. 읽고 판단해야 한다.
+    if s["has_file"]:
+        return "main", "file->main"
+    if s["resume"]:
+        return "main", "resume->main"
+
+    # ② 실제 실행 → main. 돈·계정이 걸린 일은 위험한 모델로 보내지 않는다.
+    if s["need_action"]:
+        return "main", "action->main"
+
+    # ③ 고난도 작성·분석 → pro. 실행이 섞이지 않았을 때만.
+    if s["need_deep"]:
+        return "pro", "deep->pro"
+
+    # ④ 기억·대화 조회 → main. 절대 nano 로 떨어지면 안 된다.
+    if s["need_memory"]:
+        return "main", "memory->main"
+
+    # ⑤ 웹 신호.
+    if s["has_url"] or s["need_fresh"]:
+        # 로컬 개인 도구가 '강한' 웹 신호 없이 함께 있으면 로컬이 맞다.
+        #   예: "내일 일정 언제야?" → '언제'(약) 뿐이므로 local.
+        if s["local_tool"] and not s["fresh_strong"] and not s["has_url"]:
+            return "local", "local_tool"
+        # 단순 읽기·조회면 lite(읽기 전용 웹 도구 허용).
+        if s["read_only"]:
+            tag = "url+fresh->lite" if s["has_url"] else "fresh->lite"
+            return "lite", tag
+        return "main", "web->main"
+
+    # ⑥ 로컬 개인 도구.
+    if s["local_tool"]:
+        return "local", "local_tool"
+
+    # ⑦ 짧은 후속 발화 — 직전 계층 상속(5분 이내, pro/main 한정).
+    if (s["followup"] and prev_tier in ("pro", "main")
+            and prev_age is not None and prev_age <= 300):
+        return prev_tier, "inherit:" + prev_tier
+
+    # ⑧ 순수 텍스트 — 산수·번역·주어진 글 요약. 도구 없이 답한다.
+    if s["arith"]:
+        return "nano", "pure_text"
+    if s["read_only"] and s["len"] <= 80:
+        return "nano", "pure_text"
+
+    # ⑨ 그 밖 — 판단이 필요하다. 비싼 pro 를 기본값으로 두지 않는다.
+    return "main", "fallback->main"
 
 
 if __name__ == "__main__":
     import json
     import sys
-    for s in (sys.argv[1:] or ["아니", "오늘 날씨", "네이버에서 서울 날씨 알려줘",
-                               "1+5는?", "지마켓에서 이거 주문해줘",
-                               "내 예약 뭐 있어?", "안녕 반가워 오늘 하루 어땠어? 하고 싶은 말"]):
-        m, r = decide(s)
-        print(json.dumps({"goal": s, "mode": m, "reason": r}, ensure_ascii=False))
+    for a in (sys.argv[1:] or ["오늘 날씨", "1+5는?", "뉴스 요약해줘",
+                               "지난주 대화 요약해줘", "법인 세무 비교표 만들어줘",
+                               "쿠팡에서 주문해줘", "인스타그램 링크 열어서 알려줘"]):
+        m, r = decide(a)
+        print(json.dumps({"goal": a, "mode": m, "reason": r}, ensure_ascii=False))

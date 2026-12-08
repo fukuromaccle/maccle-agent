@@ -201,29 +201,45 @@ def run_job(job_path: Path):
     # 판단이 필요한 일은 전부 API 로 보내고, 확실히 가벼운 일만 로컬로 보낸다.
     _engine = _cfg.engine_dict() if hasattr(_cfg, "engine_dict") else {}
     _route_reason = ""
+    _route_tier = ""          # 로그·추적용. 답 말풍선에도 남긴다.
+    _pure_text = False        # nano 중 '도구 없이 답하는 순수 텍스트'인가
     model = data.get("model") or ""
     if not model:
         if (_engine.get("mode") or "").lower() == "auto":
             try:
                 import router as _router
+                # 직전 어시스턴트 계층을 물려받기 위해 (계층, 경과초)를 읽는다.
+                try:
+                    _prev_tier, _prev_age = store.last_assistant_tier(
+                        thread=data.get("thread") or "main")
+                except Exception:
+                    _prev_tier, _prev_age = None, None
                 _m, _route_reason = _router.decide(
-                    goal, has_files=bool(data.get("images")), engine=_engine)
+                    goal, has_files=bool(data.get("images")), engine=_engine,
+                    resume=resume, prev_tier=_prev_tier, prev_age=_prev_age)
+                _route_tier = _m
                 # 5계층(2026-12-09): local / nano / lite / main / pro
                 if _m == "local":
                     model = _cfg.model_local()
                 elif _m == "nano":
                     model = _cfg.model_nano()
+                    # 순수 텍스트(산수·번역·주어진 글 요약)는 도구를 묶지 않는다.
+                    #   검색 없이 지어내는 환각을 막는다.
+                    _pure_text = (_route_reason == "pure_text")
                 elif _m == "lite":
                     model = _cfg.model_lite()
                 elif _m == "pro":
                     model = _cfg.model_pro()
                 else:  # 'main' 또는 옛 이름 'api'
                     model = _engine.get("apiModel") or _cfg.model_main()
-                log(f"라우팅 {job_id}: {_m} ({_route_reason}) → {model}")
+                log(f"라우팅 {job_id}: {_m} ({_route_reason}) → {model}"
+                    + (" [도구 없이]" if _pure_text else ""))
             except Exception:
                 model = _cfg.model_main()
+                _route_tier = "main"
         else:
             model = _cfg.model_main()
+            _route_tier = "main"
     steps = int(data.get("max_steps", 22))
     resume = bool(data.get("resume"))
     ev = OUT / f"events-{job_id}.jsonl"
@@ -346,7 +362,9 @@ def run_job(job_path: Path):
     try:
         with contextlib.redirect_stdout(buf):
             answer = agent.run(full_goal, model, steps, progress=emit,
-                               job_id=job_id, resume=resume, images=imgs)
+                               job_id=job_id, resume=resume, images=imgs,
+                               route_tier=_route_tier, route_reason=_route_reason,
+                               pure_text=_pure_text)
     except agent.Paused as p:
         paused = p
     except getattr(agent, "Escalate", ()) as esc:
@@ -469,7 +487,8 @@ def run_job(job_path: Path):
                              job=job_id, unread=True, done=True, model=model,
                              origin=_origin_label(data),
                              elapsed=max(0.0, time.time() - T0),
-                             title=data.get("title", ""))
+                             title=data.get("title", ""),
+                             route_tier=_route_tier, route_reason=_route_reason)
         try:
             agent.clear_state(job_id)
         except Exception:
@@ -485,7 +504,8 @@ def run_job(job_path: Path):
     else:
         store.update_message(job_id, answer, model=model,
                              nxt=(agent.LAST_NEXT[0] if hasattr(agent, "LAST_NEXT") else ""),
-                             elapsed=max(0.0, time.time() - T0))
+                             elapsed=max(0.0, time.time() - T0),
+                             route_tier=_route_tier, route_reason=_route_reason)
         store.touch_thread(thread)
 
     # 텔레그램에서 시킨 일이면 그 대화로 답을 돌려준다

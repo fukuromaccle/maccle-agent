@@ -55,6 +55,51 @@ def read_messages(limit=200, thread=MAIN, offset=0):
     return out[-limit:]
 
 
+def last_assistant_tier(thread=MAIN):
+    """직전 어시스턴트 답의 (계층, 경과초). 없으면 (None, None).
+
+    모델명에서 계층을 되짚는다. 저장된 route_tier 가 있으면 그것을 먼저 쓴다.
+    맥락 상속(짧은 후속 발화가 pro/main 을 물려받는 것)에 쓴다.
+    """
+    try:
+        import config as _cfg
+        rows = read_messages(limit=12, thread=thread)
+    except Exception:
+        return None, None
+    for d in reversed(rows):
+        if d.get("role") != "assistant":
+            continue
+        tier = d.get("route_tier")
+        if not tier:
+            model = (d.get("model") or "")
+            if not model:
+                return None, None
+            # 모델명 → 계층 역매핑(사용자가 계층별 모델을 바꿔도 맞게).
+            try:
+                for t in ("pro", "main", "lite", "nano", "local"):
+                    if model == _cfg.tier(t):
+                        tier = t
+                        break
+            except Exception:
+                tier = None
+            if not tier:
+                # 이름으로 대략 판정(설정이 바뀐 옛 기록 대비).
+                if "hydrogen" in model or "pro" in model:
+                    tier = "pro"
+                elif "flash-lite" in model:
+                    tier = "lite"
+                elif model.startswith("gemma"):
+                    tier = "local"
+                else:
+                    tier = "main"
+        try:
+            age = max(0.0, time.time() - float(d.get("ts") or 0))
+        except Exception:
+            age = None
+        return tier, age
+    return None, None
+
+
 def append_message(role, text, thread=MAIN, **extra):
     ensure_files()
     rec = {"role": role, "text": text, "ts": time.time(), "thread": thread, **extra}
@@ -175,7 +220,8 @@ def save_steps(job_id, steps):
         MSG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
 
 
-def update_message(job_id, text, nxt="", model="", elapsed=None):
+def update_message(job_id, text, nxt="", model="", elapsed=None,
+                   route_tier="", route_reason=""):
     """진행 중 말풍선을 최종 답으로 바꾼다. 이어서 할 제안도 함께 남긴다.
 
     화면을 새로 고쳐도 '이어서 할 만한 것'이 사라지지 않도록 저장한다.
@@ -198,6 +244,10 @@ def update_message(job_id, text, nxt="", model="", elapsed=None):
                 d["model"] = model
             if elapsed is not None:
                 d["elapsed"] = round(float(elapsed), 1)
+            if route_tier:
+                d["route_tier"] = route_tier
+            if route_reason:
+                d["route_reason"] = route_reason
         rows.append(d)
     MSG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
 
