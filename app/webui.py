@@ -6955,6 +6955,8 @@ def api_update_apply():
             reason = "검사에 실패해 바뀌지 않았어요. 로그를 확인해 주세요."
         elif last.startswith("PENDING"):
             reason = "아직 적용 중이에요. 1분쯤 뒤 설정에서 다시 확인해 주세요."
+        elif last.startswith("MISMATCH"):
+            reason = "배포는 끝났지만 새 코드가 반영되지 않았어요. 다시 한 번 눌러 주세요."
         return JSONResponse({"ok": done, "result": last, "reason": reason,
                              "tail": "\n".join(out[-6:])})
     except subprocess.TimeoutExpired:

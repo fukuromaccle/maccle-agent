@@ -91,21 +91,25 @@ then
 fi
 
 # 5) 버전 표시(화면에 보여 줄 값)
-printf '%s\n' "$GOT" > "$SHARED/state/installed_commit.pending"
-"$SBA/../.venv/bin/python" - "$SBA" "$GOT" >> "$LOG" 2>&1 <<'PY' || true
+/usr/bin/python3 - "$SBA" "$GOT" <<'PY' >> "$LOG" 2>&1 || true
 import json, sys, time
 from pathlib import Path
 app, sha = Path(sys.argv[1]), sys.argv[2]
+pkg = {}
 try:
-    pkg = json.loads((app / "version.json").read_text()) if (app / "version.json").exists() else {}
+    pkg = json.loads((app / "version.json").read_text())
 except Exception:
-    pkg = {}
+    pass
 pkg.update({"commit": sha, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
 (app / "version.json").write_text(json.dumps(pkg, ensure_ascii=False, indent=1))
+print("[update] version.json =", sha)
 PY
 
 # 6) 배포(검사 → 전환 → 실패하면 롤백)
 say "배포 요청"
+# 이전 배포의 status.json 을 지운다. 안 지우면 데몬이 '바뀐 것 없음'으로
+# 건너뛸 때 옛 DONE 을 이번 결과로 잘못 읽는다(2026-12-08 실제 사고).
+rm -f "$SHARED/deploy/status.json"
 bash "$ROOT/scripts/deploy_request.sh" "GitHub 업데이트 $GOT" >> "$LOG" 2>&1
 
 # deploy_result.sh 는 최대 120초를 붙잡고 있으므로 여기서는 쓰지 않는다.
@@ -132,8 +136,19 @@ done
 
 case "$RES" in
   DONE*)
+    # 정말 새 코드가 활성 슬롯에 있는지 확인한다(건너뜀·오독 방지).
+    ACT=$(readlink "$ROOT/current")
+    HAVE=$(/usr/bin/python3 -c '
+import json,sys
+try: print(json.load(open(sys.argv[1])).get("commit",""))
+except Exception: print("")
+' "$ACT/app/version.json" 2>/dev/null)
+    if [ "$HAVE" != "$GOT" ]; then
+      say "배포는 끝났지만 활성 코드가 $GOT 가 아닙니다(지금: ${HAVE:-모름})."
+      echo "MISMATCH ${HAVE:-}"
+      rm -rf "$TMP"; exit 8
+    fi
     printf '%s\n' "$GOT" > "$STAMP"
-    rm -f "$SHARED/state/installed_commit.pending"
     say "업데이트 완료: $GOT ($RES)"
     echo "UPDATED $GOT";;
   ROLLED_BACK*)
