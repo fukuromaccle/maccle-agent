@@ -125,7 +125,8 @@ def recent_user_said(text, within=180):
     return False
 
 
-def ensure_progress_message(job_id, text="생각 중…", title="", thread=MAIN, model=""):
+def ensure_progress_message(job_id, text="생각 중…", title="", thread=MAIN, model="",
+                            started=0.0):
     """같은 작업의 진행 말풍선이 이미 있으면 새로 만들지 않는다."""
     ensure_files()
     if MSG.exists():
@@ -138,6 +139,8 @@ def ensure_progress_message(job_id, text="생각 중…", title="", thread=MAIN,
                 return d
     rec = {"role": "assistant", "text": text, "ts": time.time(), "job": job_id,
            "done": False, "thread": thread}
+    if started:
+        rec["started"] = started
     if title:
         rec["title"] = title
     if model:
@@ -172,7 +175,7 @@ def save_steps(job_id, steps):
         MSG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
 
 
-def update_message(job_id, text, nxt="", model=""):
+def update_message(job_id, text, nxt="", model="", elapsed=None):
     """진행 중 말풍선을 최종 답으로 바꾼다. 이어서 할 제안도 함께 남긴다.
 
     화면을 새로 고쳐도 '이어서 할 만한 것'이 사라지지 않도록 저장한다.
@@ -193,6 +196,8 @@ def update_message(job_id, text, nxt="", model=""):
                 d["next"] = nxt
             if model:
                 d["model"] = model
+            if elapsed is not None:
+                d["elapsed"] = round(float(elapsed), 1)
         rows.append(d)
     MSG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
 

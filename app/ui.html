@@ -839,6 +839,7 @@ html[data-skin="pickle"][data-theme="dark"] .me .bub{
   margin-top:5px;padding-left:2px;font-size:12px;font-weight:500;
   color:var(--ink-3);letter-spacing:-.01em;user-select:none;
 }
+.bubmodel .took{opacity:.85}
 .bub .mdh{font-weight:700;font-size:16.5px;margin:16px 0 7px;letter-spacing:-.02em}
 .bub .mdh:first-child{margin-top:0}
 .bub pre{
@@ -2256,14 +2257,26 @@ function modelLabel(n){
   if(/3\.5-lite|flash-lite/i.test(m)) return 'Gemini Flash Lite';
   return shortModel(m);
 }
-function bubble(role,text,ts,model){
+function elapsedLabel(sec){
+  const n=Number(sec);
+  if(!isFinite(n) || n<=0) return '';
+  if(n<60) return Math.max(1,Math.round(n))+'초';
+  const m=Math.floor(n/60), r=Math.round(n%60);
+  if(m<60) return r? (m+'분 '+r+'초') : (m+'분');
+  const h=Math.floor(m/60);
+  return h+'시간 '+(m%60)+'분';
+}
+function bubble(role,text,ts,model,elapsed){
   const r=el('div','row '+(role==='user'?'me':role==='sys'?'sys':'ai'));
   r.dataset.ts=ts||''; r.dataset.role=role;
   const b=el('div','bub'); b.innerHTML=fmt(text); fillFileCards(b);
   const col=el('div','msgcol'); col.appendChild(b);
   // 어떤 모델이 답했는지 말풍선 아래에 작게 남긴다
   if(role!=='user' && model){
-    col.appendChild(el('div','bubmodel', '🧠 '+modelLabel(model)));
+    const took=elapsedLabel(elapsed);
+    const mm=el('div','bubmodel', '🧠 '+modelLabel(model));
+    if(took) mm.appendChild(el('span','took',' · ⏱ '+took));
+    col.appendChild(mm);
   }
   r.appendChild(col);
   const t=hhmm(ts);
@@ -2549,7 +2562,7 @@ function renderChunk(list, bottom){
       lab.appendChild(el('div','bub', '먼저 알려드려요 · '+esc(m.origin)+(m.title?' · '+esc(m.title):'')));
       frag.appendChild(lab);
     }
-    const row=bubble(m.role==='user'?'user':'ai', m.text, m.ts, m.model);
+    const row=bubble(m.role==='user'?'user':'ai', m.text, m.ts, m.model, m.elapsed);
     // 진행 카드였던 답은 '무슨 일을 했는지' 접이식으로 되살린다(새로고침해도 남는다)
     if(m.role==='assistant' && Array.isArray(m.steps) && m.steps.length){
       const shownSteps=m.steps.map(stepText).filter(Boolean);
@@ -2864,13 +2877,13 @@ function attachJob(job, existing, jobTitleIn){
                    options:e.options||[],recommend:e.recommend||0});
     } else if(e.kind==='done'){
       clearCards();
-      finishJob(box,det,sum,list,e.answer,img,tick,e.next,e.model);
+      finishJob(box,det,sum,list,e.answer,img,tick,e.next,e.model,e.elapsed);
     }
   };
   stream.onerror=()=>{ /* 자동 재연결 */ };
 }
 
-function finishJob(box,det,sum,list,answer,img,tick,nxt,model){
+function finishJob(box,det,sum,list,answer,img,tick,nxt,model,elapsed){
   fpDone(true);
   if(tick) clearInterval(tick);
   if(jobWatch){clearInterval(jobWatch);jobWatch=null;}
@@ -2888,7 +2901,7 @@ function finishJob(box,det,sum,list,answer,img,tick,nxt,model){
   if(cnt<=1 && box && box.parentElement){ box.style.display='none'; }
   if(img) img.remove();
   const isErr=/^\s*⚠️/.test(answer||'');
-  const r=bubble('ai', answer||'', null, model);
+  const r=bubble('ai', answer||'', null, model, elapsed);
   if(isErr) r.querySelector('.bub').classList.add('err');
   r.classList.add('show-acts');
   log.querySelectorAll('.row.ai.show-acts').forEach(n=>{ if(n!==r) n.classList.remove('show-acts'); });

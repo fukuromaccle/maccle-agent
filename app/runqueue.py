@@ -233,6 +233,12 @@ def run_job(job_path: Path):
             pass
 
     STEPS = []   # 이 작업에서 화면에 보일 단계들
+    # 요청 접수 → 답까지 얼마나 걸렸는지 재려고 접수 시각을 잡아 둔다.
+    # 웹이 payload 에 created 를 넣어 주면 그것을 쓰고, 없으면 지금.
+    try:
+        T0 = float(data.get("created") or time.time())
+    except Exception:
+        T0 = time.time()
 
     def emit(e):
         # 취소 요청이 들어왔으면 다음 단계에서 멈춘다(한 번만)
@@ -305,7 +311,7 @@ def run_job(job_path: Path):
             pass
     if not resume and not auto_job:
         store.ensure_progress_message(job_id, "생각 중…", data.get("title", ""),
-                                      thread=thread, model=model)
+                                      thread=thread, model=model, started=T0)
 
     answer = None
     paused = None
@@ -436,6 +442,7 @@ def run_job(job_path: Path):
         store.append_message("assistant", answer, thread=thread,
                              job=job_id, unread=True, done=True, model=model,
                              origin=_origin_label(data),
+                             elapsed=max(0.0, time.time() - T0),
                              title=data.get("title", ""))
         try:
             agent.clear_state(job_id)
@@ -450,7 +457,8 @@ def run_job(job_path: Path):
                 pass
     else:
         store.update_message(job_id, answer, model=model,
-                             nxt=(agent.LAST_NEXT[0] if hasattr(agent, "LAST_NEXT") else ""))
+                             nxt=(agent.LAST_NEXT[0] if hasattr(agent, "LAST_NEXT") else ""),
+                             elapsed=max(0.0, time.time() - T0))
         store.touch_thread(thread)
 
     # 텔레그램에서 시킨 일이면 그 대화로 답을 돌려준다
@@ -464,7 +472,8 @@ def run_job(job_path: Path):
         except Exception:
             pass
     if "done" not in job_events_read(job_id):
-        emit({"kind": "done", "answer": answer, "auto": auto, "model": model})
+        emit({"kind": "done", "answer": answer, "auto": auto, "model": model,
+              "elapsed": round(max(0.0, time.time() - T0), 1)})
     # 작업이 끝나기 직전에 사용자가 보낸 말이 아직 남아 있으면 이어서 처리한다.
     # (마지막 단계 뒤에 도착해 반영되지 못한 말을 버리면 사용자는 답을 못 받는다)
     try:
