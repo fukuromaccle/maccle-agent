@@ -14,6 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                  RedirectResponse, StreamingResponse)
 
+import config
 import ideas
 import inbox
 import miniapps
@@ -2146,6 +2147,17 @@ html[data-skin="pickle"] .card .btn.ghost{
   padding:7px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;
 }
 .seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
+.tierrow{padding:10px 0}
+.tierrow+.tierrow{border-top:1px solid var(--line-soft)}
+.tierhead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.tierhead b{font-size:13.5px}
+.tierhint{font-size:11.5px;color:var(--ink-3)}
+.tiersel{
+  width:100%;margin-top:7px;padding:9px 10px;border-radius:10px;
+  border:1px solid var(--line);background:var(--surface);color:var(--ink);
+  font-family:inherit;font-size:13px;
+}
+.tiernow{font-size:11.5px;color:var(--ink-3);margin-top:5px}
 .setsec{display:flex;align-items:baseline;gap:8px;margin:22px 2px 9px}
 .setsec:first-of-type{margin-top:6px}
 .setsec-t{font-size:12.5px;font-weight:800;color:var(--ink);letter-spacing:.02em}
@@ -5050,7 +5062,9 @@ function schedFormHtml(){
       '<select id="s-model">'+
         '<option value=""'+(f.model?'':' selected')+'>기본 (지금 설정된 메인 모델)</option>'+
         '<option value="gemini-3.8-flash"'+(f.model==='gemini-3.8-flash'?' selected':'')+'>Gemini 3.8 Flash (빠르고 똑똑)</option>'+
-        '<option value="gemini-3.5-flash-lite"'+(f.model==='gemini-3.5-flash-lite'?' selected':'')+'>Gemini 3.5 Flash Lite (가볍고 저렴)</option>'+
+        '<option value="gemini-3.1-flash-lite"'+(f.model==='gemini-3.1-flash-lite'?' selected':'')+'>Gemini 3.1 Flash Lite (경량 웹)</option>'+
+        '<option value="gemini-3.5-flash-lite"'+(f.model==='gemini-3.5-flash-lite'?' selected':'')+'>Gemini 3.5 Flash Lite (초저가)</option>'+
+        '<option value="gemini-4-hydrogen"'+(f.model==='gemini-4-hydrogen'?' selected':'')+'>Gemini 4 Hydrogen (고난도)</option>'+
         '<option value="gemma4:26b-a4b-it-qat"'+(f.model==='gemma4:26b-a4b-it-qat'?' selected':'')+'>로컬 gemma4 26B (무료 · 약 50 tok/s)</option>'+
       '</select></div>'+
     '<div class="field"><label>시각</label><input id="s-at" type="time" value="'+esc(f.at||'08:00')+'"></div>'+
@@ -5473,6 +5487,59 @@ function updWhen(v){
   return d.getFullYear()+'.'+p(d.getMonth()+1)+'.'+p(d.getDate())+
          ' '+p(d.getHours())+':'+p(d.getMinutes());
 }
+const TIER_LABEL = {
+  local: ['로컬', '무료 · 날씨·일정·기억 같은 개인 도구'],
+  nano:  ['초저가', '계산·번역·짧은 요약'],
+  lite:  ['경량', '단순 웹 조회·검색·요약'],
+  main:  ['주력', '인증·결제·쇼핑·웹 조작'],
+  pro:   ['고난도', '보고서·심층 분석·설계·세무'],
+};
+let TIERS = null;
+
+function loadTiers(){
+  const box = document.getElementById('tier-body');
+  if(!box) return;
+  fetch('/api/engine').then(r=>r.json()).then(d=>{
+    const t = d.tiers || {};
+    TIERS = t;
+    const order = d.tierOrder || ['local','nano','lite','main','pro'];
+    // 고르는 칸에 넣을 모델 후보: API 목록 + 로컬 목록 + 지금 값
+    const apiNames = (d.api||[]).map(m=>m.name);
+    const localNames = (d.local||[]).map(m=>m.name);
+    let html = '';
+    order.forEach(k=>{
+      const lab = TIER_LABEL[k] || [k, ''];
+      const cur = t[k] || {};
+      const list = k==='local' ? localNames : apiNames;
+      const names = Array.from(new Set([cur.now, cur.default].filter(Boolean).concat(list)));
+      const opts = names.map(n=>'<option value="'+esc(n)+'"'+
+        (n===(cur.set||cur.now)?' selected':'')+'>'+esc(n)+'</option>').join('');
+      html += '<div class="tierrow">'+
+        '<div class="tierhead"><b>'+esc(lab[0])+'</b>'+
+          '<span class="tierhint">'+esc(lab[1])+'</span></div>'+
+        '<select class="tiersel" data-tier="'+k+'">'+
+          '<option value=""'+(cur.set?'':' selected')+'>기본값 따름 ('+esc(cur.default||cur.now||'')+')</option>'+
+          opts+'</select>'+
+        '<div class="tiernow">지금: '+esc(cur.now||'-')+'</div>'+
+      '</div>';
+    });
+    html += '<div class="btn-row"><button class="btn primary" style="margin-top:10px;width:auto" onclick="saveTiers()">계층 모델 저장</button></div>';
+    box.innerHTML = html;
+  }).catch(()=>{ box.innerHTML='<div class="card-m dim">불러오지 못했어요.</div>'; });
+}
+
+function saveTiers(){
+  const p = new URLSearchParams();
+  document.querySelectorAll('.tiersel').forEach(s=>{ p.append(s.dataset.tier, s.value||''); });
+  fetch('/api/engine/tiers',{method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p})
+  .then(r=>r.json()).then(j=>{
+    if(!j.ok){ toast(j.error||'저장하지 못했어요'); return; }
+    toast('계층별 모델을 저장했어요');
+    loadTiers();
+  }).catch(()=>toast('저장하지 못했어요'));
+}
+
 function renderUpdate(u){
   const body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
   const btn=document.getElementById('upd-btn');
@@ -5680,6 +5747,12 @@ function loadSettings(){
           '</div>'+
         '</div>'+
       '</details>'+
+      '<details class="card kcard" id="tier-card"><summary class="ksum">'+
+        '<span class="card-t">계층별 모델</span><span class="tag">고르기</span></summary>'+
+        '<div class="card-m">일의 종류에 따라 자동으로 고르는 모델입니다. 직접 바꿀 수도 있어요. '+
+          '비우면 기본값을 따릅니다.</div>'+
+        '<div id="tier-body"><div class="card-m dim">불러오는 중…</div></div>'+
+      '</details>'+
       (d.keyOk
         ? '<details class="card kcard"><summary class="ksum">'+
             '<span class="card-t">Gemini API 키</span>'+
@@ -5768,6 +5841,7 @@ function loadSettings(){
     loadTokenStats();
     loadGuest();
     loadEngine();
+    loadTiers();
     watchShot();
   });
 }
@@ -7092,6 +7166,15 @@ def _save_api_model(name):
 # 그림·음성·검색 전용 모델은 맥클 일에 못 쓰므로 뺀다.
 _API_SKIP = ("image", "tts", "lyria", "transcribe", "robotics",
              "computer-use", "deep-research", "nano-banana")
+# 2026-12-09 실호출 확인: 아래 모델들은 generateContent 로 못 쓴다.
+#   antigravity-* , gemini-omni-1.1-flash → 400 "only supports Interactions API"
+#   gemini-4-argon , gemini-2.5-flash-lite → 404 "no longer available to new users"
+# 목록에 남겨 두면 사용자가 고르고 나서 실패한다. 다만 지금 쓰는 모델이면 남긴다.
+_API_BROKEN = (
+    "antigravity-preview-05-2026", "antigravity-preview-09-2026",
+    "antigravity-preview-latest", "gemini-omni-1.1-flash",
+    "gemini-4-argon", "gemini-2.5-flash-lite",
+)
 _API_CACHE = {"ts": 0, "models": []}
 
 
@@ -7116,9 +7199,21 @@ def api_models():
                 continue
             if any(k in name for k in _API_SKIP):
                 continue
+            if name in _API_BROKEN:
+                continue
             out.append({"name": name,
                         "label": m.get("displayName") or name,
                         "ctx": m.get("inputTokenLimit") or 0})
+        # 지금 설정된 모델이 목록에서 빠지면 사용자가 '내 모델이 사라졌다'고 본다.
+        # 쓰고 있는 것만은 예외로 되살린다.
+        try:
+            _eng = read_engine()
+            _cur = {_eng.get("apiModel") or "", (_eng.get("tiers") or {}).get("main") or ""}
+            for _c in [c for c in _cur if c]:
+                if _c in _API_BROKEN and not any(m["name"] == _c for m in out):
+                    out.append({"name": _c, "label": _c + " (사용 중)", "ctx": 0})
+        except Exception:
+            pass
         # 이름이 길수록 새 모델인 경우가 많다. 최신을 위에 두고 2.5 같은 구형은 뒤로.
         out.sort(key=lambda x: (x["name"].startswith("gemini-2"), x["name"]))
         _API_CACHE.update({"ts": _time.time(), "models": out})
@@ -7162,8 +7257,45 @@ def api_engine():
     if eng["mode"] == "api" and apis:
         if not eng["apiModel"]:
             eng["apiModel"] = DEFAULT_MODEL
+    # 5계층: 지금 값과 기본값을 함께 준다. 화면은 이걸로 고르는 칸을 그린다.
+    tiers_now = dict(eng.get("tiers") or {})
+    tiers = {}
+    for _t in ("local", "nano", "lite", "main", "pro"):
+        cur = tiers_now.get(_t) or ""
+        if not cur:
+            try:
+                cur = {"local": config.model_local, "nano": config.model_nano,
+                       "lite": config.model_lite, "main": config.model_main,
+                       "pro": config.model_pro}[_t]()
+            except Exception:
+                cur = ""
+        tiers[_t] = {"now": cur, "set": tiers_now.get(_t) or "",
+                     "default": config.TIER_DEFAULTS.get(_t, "")}
     return {"engine": eng, "local": models, "api": apis,
-            "ollamaOk": bool(models)}
+            "ollamaOk": bool(models), "tiers": tiers,
+            "tierOrder": ["local", "nano", "lite", "main", "pro"]}
+
+
+@app.post("/api/engine/tiers")
+def api_engine_tiers(local: str = Form(default=""), nano: str = Form(default=""),
+                     lite: str = Form(default=""), main: str = Form(default=""),
+                     pro: str = Form(default="")):
+    """계층별 모델을 저장한다. 빈 값은 '기본값 따름'이다."""
+    eng = read_engine()
+    tiers = dict(eng.get("tiers") or {})
+    for k, v in (("local", local), ("nano", nano), ("lite", lite),
+                 ("main", main), ("pro", pro)):
+        v = (v or "").strip()
+        if v:
+            tiers[k] = v
+        else:
+            tiers.pop(k, None)
+    eng["tiers"] = tiers
+    try:
+        (STATE / "engine.json").write_text(json.dumps(eng, ensure_ascii=False, indent=1))
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)[:120]}, status_code=500)
+    return {"ok": True, "tiers": tiers}
 
 
 @app.post("/api/engine")

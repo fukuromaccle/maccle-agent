@@ -85,9 +85,55 @@ def engine_dict():
     return _engine()
 
 
+# ── 5계층 모델 (2026-12-09) ───────────────────────────────────────
+# 값싼 것부터: local(0원) → nano → lite → main → pro.
+# 각 계층은 engine.json 의 tiers 에서 사용자가 직접 바꿀 수 있다.
+# (설정 탭 「AI와 알림 → 두뇌 → 계층별 모델」)
+TIER_DEFAULTS = {
+    "local": "gemma4:26b-a4b-it-qat",   # ollama, $0
+    # ※ gemini-2.5-flash-lite 는 2026-12-09 실호출 404(신규 사용자 차단).
+    #   API 가 안내한 대체 모델이 3.5-flash-lite 라 그쪽을 기본으로 쓴다.
+    "nano": "gemini-3.5-flash-lite",    # $0.10 / $0.40
+    "lite": "gemini-3.1-flash-lite",    # $0.25 / $1.50
+    "main": "",                          # engine.json apiModel 또는 MACCLE_MODEL
+    "pro": "gemini-4-hydrogen",         # $1.50 / $7.50
+}
+
+
+def tier(name):
+    """계층 이름(local/nano/lite/main/pro)으로 지금 쓸 모델을 돌려준다.
+
+    engine.json 의 tiers 에 값이 있으면 그걸 먼저 본다(사용자가 고른 것).
+    없으면 환경변수, 그다음 기본값 순.
+    """
+    e = _engine()
+    t = (e.get("tiers") or {})
+    v = (t.get(name) or "").strip()
+    if v:
+        return v
+    env = os.environ.get("MACCLE_" + name.upper() + "_MODEL", "")
+    if env:
+        return env
+    if name == "main":
+        return model_main()
+    if name == "local":
+        return model_local()
+    return TIER_DEFAULTS.get(name, "")
+
+
+def model_nano():
+    """가장 싼 API 계층. 짧은 질의·계산·번역·요약."""
+    return tier("nano")
+
+
+def model_pro():
+    """고난도 작성·분석·설계. 실패하면 model_main() 으로 내려 쓴다."""
+    return tier("pro")
+
+
 def model_lite():
-    """가볍고 싼 모델. 게스트 체험·보조 작업·폴백에 쓴다."""
-    return os.environ.get("MACCLE_LITE_MODEL", "gemini-3.5-flash-lite")
+    """경량 웹 조회 계층. 게스트 체험·보조 작업·폴백에 쓴다."""
+    return tier("lite")
 
 
 def model_local():

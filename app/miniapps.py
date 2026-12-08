@@ -26,6 +26,15 @@ SECRETS = AGENT / "secrets"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 MODEL = None  # 실행 시점의 설정을 따른다(config.model_main)
 
+
+def _mini_model():
+    """미니앱 생성은 완성도가 중요해 pro 를 쓴다. 없으면 main 으로 내려온다."""
+    try:
+        m = _cfg.model_pro()
+        return m or _cfg.model_main()
+    except Exception:
+        return _cfg.model_main()
+
 HELPERS = """<script>
 /* 맥클이 넣어 주는 저장 도우미. 앱은 이걸로 기록을 남긴다. */
 window.Maccle = {
@@ -201,14 +210,14 @@ def generate(req: str) -> dict:
     }
     try:
         with httpx.Client(timeout=180) as c:
-            r = c.post(f"{GEMINI_BASE}/{_cfg.model_main()}:generateContent",
+            r = c.post(f"{GEMINI_BASE}/{_mini_model()}:generateContent",
                        params={"key": key}, json=payload)
         if r.status_code != 200:
             return {"ok": False, "reason": f"모델 오류 {r.status_code}"}
         _j = r.json()
         try:
             import telemetry
-            telemetry.log_gemini(_j, _cfg.model_main(), caller="miniapps")
+            telemetry.log_gemini(_j, _mini_model(), caller="miniapps")
         except Exception:
             pass
         cand = (_j.get("candidates") or [{}])[0]

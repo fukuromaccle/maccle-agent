@@ -873,8 +873,16 @@ def prune_contents(contents, keep_recent=2, step=None, every=4):
 
 
 # 모델별 내부 추론(thoughts) 상한. 없으면 thinkingConfig 를 넣지 않는다.
+# 2026-12-09 실호출로 확인한 수용 여부:
+#   gemini-3.8-flash     : 512 OK
+#   gemini-4-hydrogen    : 512·1024 모두 200 OK (1024 상한)
+#   gemini-3.1-flash-lite: 512 OK. 다만 기본(미지정)이 thoughts 0 이라 넣지 않는다
+#                          (넣으면 5.1초로 느려지기만 했다 — 2026-12-09 실측).
+#   gemini-3.5-flash-lite: thoughts 가 늘 0. 넣을 이유 없음.
+#   gemma-4-31b-it       : thinkingBudget 400(미지원).
 THINKING_BUDGET = {
     "gemini-3.8-flash": 512,
+    "gemini-4-hydrogen": 1024,
 }
 
 

@@ -52,6 +52,23 @@ LITE_WORDS = (
     "번역", "요약", "정리해", "알려줘", "알려 줘", "뭐야", "무엇", "언제", "얼마",
     "계산", "더해", "빼", "곱", "제목",
 )
+# 고난도 — 작성·분석·설계·법률·세무. 오탐을 막으려고 '명확한 일감' 낱말만 둔다.
+# 단순 조회("뉴스 검색"·"날씨")가 여기 걸리면 비싼 모델로 새므로 넣지 않는다.
+PRO_WORDS = (
+    "보고서", "심층 분석", "심층분석", "비교 분석", "비교 정리", "비교 보고서",
+    "설계해", "설계하", "아키텍처", "기획안", "전략", "제안서",
+    "법률", "법적", "세무", "세금 계산", "절세", "계약서", "약관 검토",
+    "코드 짜", "코드 작성", "리팩터링", "디버깅", "알고리즘",
+    "문서 만들어", "보고서 정리", "백서",
+)
+
+# 실제 실행(사람 계정·돈이 걸린 일). Pro 보다 main 이 안전하다.
+EXEC_WORDS = (
+    "로그인", "인증", "공동인증", "간편인증", "본인인증", "결제", "구매", "주문",
+    "신청", "제출", "예약해", "예매", "전자소송", "실손", "민원", "홈택스",
+    "정부24", "고용24", "건보", "송금", "이체",
+)
+
 # 반드시 메인으로 — 인증·결제·신청·문서 생성
 MAIN_WORDS = (
     "로그인", "인증", "공동인증", "간편인증", "본인인증", "결제", "구매", "주문",
@@ -62,7 +79,10 @@ MAIN_WORDS = (
 
 
 def decide(goal, has_files=False, engine=None):
-    """(mode, reason) 를 돌려준다. mode 는 'local' | 'lite' | 'api'.
+    """(mode, reason) 를 돌려준다.
+
+    mode 는 5계층: 'local' | 'nano' | 'lite' | 'main' | 'pro'.
+    (예전 이름 'api' 는 'main' 의 옛 이름이다. 부르는 쪽이 둘 다 받게 한다.)
 
     engine 은 engine.json 내용(dict). mode 가 'api'/'local' 로 고정돼 있으면
     라우팅하지 않고 그 값을 따른다.
@@ -81,28 +101,35 @@ def decide(goal, has_files=False, engine=None):
     # 지난 대화까지 붙은 목표는 앞부분(이번에 시킨 말)만 본다
     head = g.split("[앞선 대화]")[0].strip()
 
+    # ① Pro — 고난도 일감.
+    #    단 '인증·결제·주문' 같은 실제 실행이 섞여 있으면 main 이 맞다.
+    #    (MAIN_WORDS 에는 '보고서·문서'처럼 작성 낱말도 같이 있어서, 그것까지
+    #     실행으로 보면 Pro 가 영영 안 걸린다. 실행 낱말만 따로 본다.)
+    if _has_any(head, PRO_WORDS) and not _has_any(head, EXEC_WORDS):
+        return "pro", "고난도 작성·분석·설계"
+    # ② Main — 인증·결제·신청·문서 생성, 웹 조작
     if _has_any(head, MAIN_WORDS):
-        return "api", "인증·결제·신청·문서 생성"
+        return "main", "인증·결제·신청·문서 생성"
     if _has_any(head, WEB_WORDS):
-        # 단순 조회·읽기·번역·요약이면 중간 티어로 내린다.
+        # 단순 조회·읽기·번역·요약이면 경량 웹 계층으로 내린다.
         if _has_any(head, LITE_WORDS):
             return "lite", "단순 웹 조회·요약"
-        return "api", "웹·브라우저가 필요"
+        return "main", "웹·브라우저가 필요"
     if "예약" in head and "내 예약" not in head:
-        return "api", "예약은 판단이 필요"
+        return "main", "예약은 판단이 필요"
+    # ④ Local — 확실한 비브라우저 개인 도구, 짧은 맞장구
     if _SIMPLE.match(head):
         return "local", "짧은 답장"
     if _has_any(head, LOCAL_TOOL_WORDS):
         return "local", "비브라우저 로컬 도구"
-    # 짧은 산수·번역·요약은 중간 티어(로컬은 계산을 틀린 전례가 있다)
+    # ⑤ Nano — 계산·번역·요약처럼 정답이 분명한 짧은 텍스트.
+    #    로컬은 계산을 틀린 전례가 있어(2026-12-07 "1+5는?"→"60") 여기로 보낸다.
     if _ARITH.match(head) and any(ch.isdigit() for ch in head):
-        return "lite", "짧은 계산"
+        return "nano", "짧은 계산"
     if _has_any(head, LITE_WORDS) and len(head) <= 80:
-        return "lite", "짧은 질의·계산"
-    # '30자 이하면 로컬' 규칙은 없앴다.
-    # 2026-12-07 실측: "1+5는?" 이 로컬로 가서 26B 가 "60" 이라고 답했다.
-    # 짧다고 쉬운 질문이 아니므로, 확실한 신호(짧은 답장·비브라우저 도구)만 로컬.
-    return "api", "그 밖(판단 필요)"
+        return "nano", "짧은 질의·계산"
+    # 그 밖(판단 필요) — main. 비싼 pro 를 기본값으로 두지 않는다.
+    return "main", "그 밖(판단 필요)"
 
 
 if __name__ == "__main__":

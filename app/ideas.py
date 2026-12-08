@@ -550,32 +550,30 @@ def generate(force=False) -> dict:
         "generationConfig": {"temperature": 0.7, "maxOutputTokens": 3000},
     }
     txt = None
-    # ★1순위를 API(flash-lite)로 바꾼다.
-    #   로컬 26B 는 재료를 줘도 '구독 정리' 같은 일반론으로 흐르고,
-    #   사용자가 이미 아는 기능 소개만 늘어놓았다(2026-12-08 지적:
-    #   제안이 쓸모없다). 카드 하나가 눌리면 작업 한 건이 통째로 도는
-    #   자리라, 여기서만큼은 판단이 나은 모델을 쓴다. 값은 flash-lite 수준.
-    if key:
+    # ★1순위는 로컬 26B (2026-12-09 사용자 지시).
+    #   제안 재료에는 개인 기억·대화가 들어간다. 프라이버시를 위해 로컬을 먼저 쓴다.
+    #   (2026-12-08 에 API 우선으로 바꿨다가, 개인정보가 밖으로 나가는 쪽이라 되돌림)
+    try:
+        txt = _gen_local(prompt)
+    except Exception:
+        txt = None
+    # 2순위(폴백): 로컬이 죽었거나 타임아웃이면 가장 싼 API(nano).
+    #   예전 폴백은 flash-lite 였는데, 새 5계층의 nano 로 내린다.
+    if not txt and key:
         try:
             with httpx.Client(timeout=120) as c:
-                r = c.post(f"{GEMINI_BASE}/{_cfg.model_lite()}:generateContent",
+                r = c.post(f"{GEMINI_BASE}/{_cfg.model_nano()}:generateContent",
                            params={"key": key}, json=payload)
             if r.status_code == 200:
                 _j = r.json()
                 try:
                     import telemetry
-                    telemetry.log_gemini(_j, _cfg.model_lite(), caller="ideas")
+                    telemetry.log_gemini(_j, _cfg.model_nano(), caller="ideas")
                 except Exception:
                     pass
                 cand = (_j.get("candidates") or [{}])[0]
                 txt = "".join(p.get("text", "") for p in
                               ((cand.get("content") or {}).get("parts") or []))
-        except Exception:
-            txt = None
-    # 2순위(폴백): API 가 안 되면 로컬 26B.
-    if not txt:
-        try:
-            txt = _gen_local(prompt)
         except Exception:
             txt = None
     if not txt:

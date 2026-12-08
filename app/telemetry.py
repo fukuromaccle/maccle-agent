@@ -13,19 +13,51 @@ import paths as _paths
 LOG = _paths.HOME / "logs" / "token_usage.jsonl"
 
 # 대략적인 단가(USD / 1M tokens). 정확한 청구가 아니라 상대 비교용.
+# 2026-12-09 5계층 정비. cached 는 입력가의 25% 로 둔다(기존 관례 유지).
+# 출력(out)은 thoughts 를 포함한 값으로 계산한다(아래 _price 참고).
 PRICE = {
-    "gemini-3.8-flash": {"in": 0.30, "cached": 0.075, "out": 2.50},
-    "gemini-3.5-flash-lite": {"in": 0.10, "cached": 0.025, "out": 0.40},
+    # nano 계층
+    "gemini-2.5-flash-lite": {"in": 0.10, "cached": 0.025, "out": 0.40},
+    "gemini-3.5-flash-lite": {"in": 0.30, "cached": 0.075, "out": 2.50},
+    "gemini-flash-lite-latest": {"in": 0.30, "cached": 0.075, "out": 2.50},
+    # lite 계층
+    "gemini-3.1-flash-lite": {"in": 0.25, "cached": 0.0625, "out": 1.50},
+    "gemini-3.1-flash-lite-preview": {"in": 0.25, "cached": 0.0625, "out": 1.50},
+    # main 계층
+    "gemini-3-flash-preview": {"in": 0.50, "cached": 0.125, "out": 3.00},
+    "gemini-3.6-flash": {"in": 0.75, "cached": 0.1875, "out": 3.75},
+    "gemini-3.7-flash": {"in": 0.75, "cached": 0.1875, "out": 3.75},
+    "gemini-3.8-flash": {"in": 0.75, "cached": 0.1875, "out": 3.75},
+    "gemini-flash-latest": {"in": 0.75, "cached": 0.1875, "out": 3.75},
+    "gemini-3.5-flash": {"in": 0.75, "cached": 0.1875, "out": 3.75},
+    # pro 계층
+    "gemini-4-hydrogen": {"in": 1.50, "cached": 0.375, "out": 7.50},
+    "gemini-3.1-pro-preview": {"in": 2.00, "cached": 0.50, "out": 12.00},
+    "gemini-3.1-pro-preview-customtools": {"in": 2.00, "cached": 0.50, "out": 12.00},
+    "gemini-4-neon": {"in": 3.00, "cached": 0.75, "out": 15.00},
+    "gemini-4-carbon": {"in": 4.00, "cached": 1.00, "out": 20.00},
+    # 무료(로컬·gemma)
+    "gemma-4-31b-it": {"in": 0.0, "cached": 0.0, "out": 0.0},
+    "gemma-4-26b-a4b-it": {"in": 0.0, "cached": 0.0, "out": 0.0},
+    "gemma4:26b-a4b-it-qat": {"in": 0.0, "cached": 0.0, "out": 0.0},
 }
 
 
-def _price(model, prompt, cached, out):
+def _price(model, prompt, cached, out, thoughts=0):
     p = PRICE.get(model or "")
+    if p is None:
+        # 이름이 길이 붙은 변형(-preview-05-2026 등)도 같은 단가로 본다.
+        for k in sorted(PRICE, key=len, reverse=True):
+            if model and model.startswith(k):
+                p = PRICE[k]
+                break
     if not p:
         return None
     fresh = max(0, (prompt or 0) - (cached or 0))
+    # 출력 단가는 out + thoughts 합산에 적용한다(생각 토큰도 과금된다).
+    billable_out = (out or 0) + (thoughts or 0)
     return (fresh * p["in"] + (cached or 0) * p["cached"] +
-            (out or 0) * p["out"]) / 1_000_000.0
+            billable_out * p["out"]) / 1_000_000.0
 
 
 def log_gemini(resp, model, caller="", job_id=None, step=None):
@@ -47,7 +79,7 @@ def log_gemini(resp, model, caller="", job_id=None, step=None):
             "cached": cached,
             "out": out,
             "thoughts": thoughts,
-            "cost_usd": _price(model, prompt, cached, out),
+            "cost_usd": _price(model, prompt, cached, out, thoughts),
         }
         _append(rec)
     except Exception:

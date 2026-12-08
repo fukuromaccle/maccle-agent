@@ -208,11 +208,16 @@ def run_job(job_path: Path):
                 import router as _router
                 _m, _route_reason = _router.decide(
                     goal, has_files=bool(data.get("images")), engine=_engine)
+                # 5계층(2026-12-09): local / nano / lite / main / pro
                 if _m == "local":
                     model = _cfg.model_local()
+                elif _m == "nano":
+                    model = _cfg.model_nano()
                 elif _m == "lite":
                     model = _cfg.model_lite()
-                else:
+                elif _m == "pro":
+                    model = _cfg.model_pro()
+                else:  # 'main' 또는 옛 이름 'api'
                     model = _engine.get("apiModel") or _cfg.model_main()
                 log(f"라우팅 {job_id}: {_m} ({_route_reason}) → {model}")
             except Exception:
