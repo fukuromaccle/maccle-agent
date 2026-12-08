@@ -37,8 +37,15 @@ MODEL = None  # config.model_lite / model_local 로 실행 시점 결정
 
 CATEGORIES = ["추천", "혜택", "생활 정리", "찾기·조사", "예약·여행", "일정·알림", "문서·업무"]
 
-MAX_IDEAS = 24
+MAX_IDEAS = 60
+GEN_BATCH = 10
 STALE_SEC = 6 * 3600
+# 오래된 제안은 지금 상황과 안 맞는다. 이 기간이 지나면 스스로 걷어 낸다.
+IDEA_TTL = 7 * 24 * 3600
+# 사용자가 누르지 않아도 최근 대화가 바뀌면 뒤에서 새 제안을 더한다.
+AUTO_MIN_GAP = 20 * 60          # 두 번 사이 최소 간격
+AUTO_DAY_CAP = 20               # 하루 최대 자동 생성 횟수
+AUTO_THREAD_SEC = 15 * 60       # 백그라운드 점검 주기
 
 
 def _key():
@@ -50,9 +57,44 @@ def _key():
 
 def load() -> dict:
     try:
-        return json.loads(IDEAS.read_text())
+        d = json.loads(IDEAS.read_text())
     except Exception:
         return {"generated_at": 0, "ideas": [], "dismissed": []}
+    if not isinstance(d, dict):
+        return {"generated_at": 0, "ideas": [], "dismissed": []}
+    return prune(d, save_it=False)
+
+
+def prune(d: dict, save_it: bool = True) -> dict:
+    """오래됐거나 지금 흐름과 안 맞는 제안을 걷어 낸다.
+
+    - added_at 이 IDEA_TTL 을 넘긴 카드는 버린다(상황이 바뀌었을 것이므로).
+    - added_at 이 없는 옛 카드는 '지금'으로 채워 준다(한 번에 다 지우지 않게).
+    - 상한을 넘으면 오래된 것부터 버린다.
+    """
+    now = time.time()
+    items = [x for x in (d.get("ideas") or []) if isinstance(x, dict) and x.get("title")]
+    kept = []
+    for x in items:
+        at = x.get("added_at") or x.get("generated_at") or 0
+        if not at:
+            # 나이를 모르는 카드는 지금 들어온 것으로 본다.
+            x["added_at"] = now
+            at = now
+        if now - at > IDEA_TTL:
+            continue
+        kept.append(x)
+    if len(kept) > MAX_IDEAS:
+        kept = kept[-MAX_IDEAS:]
+    changed = (len(kept) != len(items)) or any(
+        "added_at" not in x for x in items)
+    d["ideas"] = kept
+    if changed and save_it:
+        try:
+            save(d)
+        except Exception:
+            pass
+    return d
 
 
 def save(d: dict):
@@ -185,7 +227,95 @@ JSON 배열만 출력해라. 설명·코드펜스 없이.
 [{{"title":"...","body":"...","request":"...","category":"..."}}]"""
 
 
+AUTO_STATE = AGENT / "state" / "ideas_auto.json"
+
 _GEN = {"running": False, "started": 0.0}
+
+
+def _conv_sig() -> str:
+    """최근 대화가 얼마나 바뀌었는지 가늠하는 지문.
+
+    사용자가 말을 걸면 최근 메시지가 바뀐다. 그 변화를 보고 '새로 제안할
+    거리가 생겼다'고 판단한다. 파일이 없거나 읽기 어려우면 빈 문자열.
+    """
+    try:
+        import store as _store
+        ms = _store.read_messages(30)
+        tail = [(m.get("role") or "") + (m.get("text") or "")[:80] for m in ms[-12:]]
+        raw = "\n".join(tail)
+        return str(len(ms)) + ":" + str(abs(hash(raw)) % 10**10)
+    except Exception:
+        return ""
+
+
+def _auto_load() -> dict:
+    try:
+        return json.loads(AUTO_STATE.read_text())
+    except Exception:
+        return {}
+
+
+def _auto_save(d: dict):
+    try:
+        AUTO_STATE.parent.mkdir(parents=True, exist_ok=True)
+        AUTO_STATE.write_text(json.dumps(d, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def auto_tick() -> bool:
+    """한 번 점검한다. 새로 만들었으면 True.
+
+    사용자가 누르지 않아도, 최근 대화가 바뀌었으면 조용히 제안을 더한다.
+    너무 자주 만들면 값도 들고 목록도 지저분해지므로 간격·하루 상한을 둔다.
+    """
+    if is_generating():
+        return False
+    st = _auto_load()
+    now = time.time()
+    sig = _conv_sig()
+    if not sig:
+        return False
+    if sig == st.get("sig"):
+        return False                      # 대화가 그대로면 할 일 없다
+    if now - float(st.get("last_gen") or 0) < AUTO_MIN_GAP:
+        return False
+    # 하루 상한
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if st.get("day") != day:
+        st["day"] = day
+        st["day_n"] = 0
+    if int(st.get("day_n") or 0) >= AUTO_DAY_CAP:
+        return False
+    st["sig"] = sig
+    st["last_gen"] = now
+    st["day_n"] = int(st.get("day_n") or 0) + 1
+    _auto_save(st)
+    generate_async()
+    return True
+
+
+def auto_loop(stop_evt=None):
+    """백그라운드에서 주기적으로 auto_tick 을 부른다(데몬 스레드용)."""
+    while True:
+        try:
+            auto_tick()
+        except Exception:
+            pass
+        if stop_evt is not None:
+            if stop_evt.wait(AUTO_THREAD_SEC):
+                return
+        else:
+            time.sleep(AUTO_THREAD_SEC)
+
+
+def start_auto():
+    """서버가 뜰 때 한 번 부른다. 이미 돌고 있으면 아무것도 안 한다."""
+    if _GEN.get("auto_started"):
+        return False
+    _GEN["auto_started"] = True
+    threading.Thread(target=auto_loop, daemon=True).start()
+    return True
 
 
 def is_generating():
@@ -325,7 +455,9 @@ def generate(force=False) -> dict:
     key = _key()
     if not key:
         return d
-    n = MAX_IDEAS
+    # 한 번에 만드는 개수는 저장 상한과 별개다. 상한(60)만큼 한꺼번에
+    # 만들라고 하면 값도 시간도 낭비다.
+    n = GEN_BATCH
     # 지금 떠 있는 제안은 다시 만들지 않게 프롬프트에 넣는다.
     # (안 넣으면 새로 만들어도 제목이 거의 같아 '안 만들어진 것'처럼 보인다)
     shown = [x.get("title") for x in (d.get("ideas") or []) if x.get("title")]
@@ -402,13 +534,20 @@ def generate(force=False) -> dict:
         seen_titles.add(title)
         out.append({"id": iid, "title": title, "body": body,
                     "request": req, "category": cat})
-        if len(out) >= MAX_IDEAS:
+        if len(out) >= GEN_BATCH:
             break
     # ★기존 제안을 지우지 않고 더한다.
     #   예전엔 새로 만들면 앞의 제안이 통째로 사라져, 아껴 둔 카드가
     #   한 번 누르는 순간 없어졌다(2026-12-08 지적). 이제 겹치지 않는
     #   새 제안만 뒤에 붙이고, 상한을 넘으면 오래된 것부터 정리한다.
-    keep = [x for x in (d.get("ideas") or []) if x.get("title")]
+    now_ts = time.time()
+    keep = []
+    for x in (d.get("ideas") or []):
+        if not x.get("title"):
+            continue
+        if not x.get("added_at"):
+            x["added_at"] = now_ts
+        keep.append(x)
     merged = keep[:]
     for it in out:
         if any(_similar(it["title"], x.get("title") or "") for x in merged):

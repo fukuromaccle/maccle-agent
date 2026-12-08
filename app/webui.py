@@ -934,6 +934,10 @@ textarea::placeholder{color:var(--ink-3)}
 .loadmore{display:flex;justify-content:center;padding:10px 0 6px}
 .lm-btn{border:1px solid var(--line);background:var(--surface);color:var(--ink-2);
   border-radius:999px;padding:7px 16px;font-size:13px;font-family:inherit;cursor:pointer}
+.idea-more{display:block;width:100%;margin:2px 0 10px;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink-2);border-radius:12px;padding:10px;
+  font-size:13px;font-family:inherit;cursor:pointer}
+.idea-more:active{background:var(--surface-2,#f2f2f2)}
 .idea-refresh.busy{opacity:.75;pointer-events:none}
 .idea-refresh.busy svg{animation:spin 1.1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -4389,9 +4393,9 @@ function loadIdeas(refresh){
       else if(!ideaFp) ideaFp=sig;
       if(!ideaFpItems.length) ideaFpItems=all.map(x=>x.id||x.title);
       syncIdeaBtn();
-      renderIdeas(all);
+      renderIdeas(all,true);
       if(refresh && !gen && !changed){
-        toast('지금 상황에선 새로 만들 게 없었어요. 잠시 뒤 다시 눌러 보세요');
+        toast('새로 더할 제안이 없었어요. 기존 제안을 그대로 뒀어요');
       }
     }).catch(()=>{
       IDEA_GEN=false; syncIdeaBtn();
@@ -4401,7 +4405,9 @@ function loadIdeas(refresh){
       }else{ toast('불러오지 못했어요'); }
     });
 }
-function renderIdeas(all){
+const IDEA_PAGE=12;
+let ideaShown=IDEA_PAGE;
+function renderIdeas(all,keepShown){
   const host=document.getElementById('idealist');
   if(!host) return;
   let list=(ideaCat==='전체')?all.slice():all.filter(x=>x.category===ideaCat);
@@ -4410,7 +4416,11 @@ function renderIdeas(all){
   if(!list.length){
     host.innerHTML='<div class="empty">이 갈래엔 지금 준비된 게 없어요.</div>'; return;
   }
-  list.forEach(it=>{
+  // 제안이 많이 쌓여도 한 번에 다 그리지 않는다. 카드마다 DOM을 만들면
+  // 60개에서 탭 진입이 눈에 띄게 느려진다(2026-12-08 지적).
+  if(!keepShown) ideaShown=IDEA_PAGE;
+  const slice=list.slice(0,ideaShown);
+  slice.forEach(it=>{
     const d=el('div','idea li');
     const main=el('div','idea-main');
     main.innerHTML='<div class="idea-t">'+esc(it.title)+'</div>'+
@@ -4428,13 +4438,19 @@ function renderIdeas(all){
         body:new URLSearchParams({id:it.id})})
       .then(r=>r.json()).then(j=>{
         const i=all.findIndex(x=>x.id===it.id); if(i>=0) all.splice(i,1);
-        renderIdeas(all); toast('이 제안은 다시 만들지 않을게요');
+        renderIdeas(all,true); toast('이 제안은 다시 만들지 않을게요');
       }).catch(()=>toast('지우지 못했어요'));
     };
     row.appendChild(go); row.appendChild(del);
     d.appendChild(row);
     host.appendChild(d);
   });
+  if(list.length>ideaShown){
+    const more=el('button','idea-more');
+    more.textContent='제안 더 보기 ('+ideaShown+'/'+list.length+')';
+    more.onclick=()=>{ ideaShown+=IDEA_PAGE*2; renderIdeas(all,true); };
+    host.appendChild(more);
+  }
 }
 function takeIdea(it,btn){
   btn.disabled=true; btn.textContent='맡기는 중…';
@@ -7469,7 +7485,11 @@ def api_ideas(refresh: int = 0):
             ideas.generate_async()
         elif not has:
             ideas.generate_async()
-        return JSONResponse({"ok": True, "ideas": d.get("ideas") or [],
+        # 최근 것이 위로 오게 뒤집어 준다. 예전엔 만든 순서대로라
+        # 60개가 쌓이면 맨 위에 낡은 카드가 앉았다.
+        items = list(reversed(d.get("ideas") or []))
+        return JSONResponse({"ok": True, "ideas": items,
+                             "total": len(items),
                              "generated_at": d.get("generated_at", 0),
                              "categories": ideas.CATEGORIES,
                              "generating": ideas.is_generating()})
@@ -7789,6 +7809,12 @@ def _actor_loop():
 
 _ACTOR = _threading.Thread(target=_actor_loop, daemon=True)
 _ACTOR.start()
+
+# 제안을 사용자가 누르지 않아도 조용히 채워 둔다(최근 대화가 바뀌면).
+try:
+    ideas.start_auto()
+except Exception:
+    pass
 
 
 def _act(kind, payload=None, timeout=60):
