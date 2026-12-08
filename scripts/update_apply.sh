@@ -106,6 +106,13 @@ pkg.update({"commit": sha, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
 print("[update] version.json =", sha)
 PY
 
+# 5-1) 배포가 설치 커밋을 기록하도록 넘긴다.
+#   deploy.sh 가 이 파일을 읽어 $SHARED/state/installed_commit 과
+#   활성 슬롯 version.json 을 갱신한다. 예전엔 update_apply 만 기록해서,
+#   맥클이 직접 배포(deploy_request.sh)한 경우 기록이 낡은 채로 남아
+#   "최신인데 업데이트 있음"이 떴다(2026-12-08 신고).
+printf '%s\n' "$GOT" > "$SHARED/state/deploy_commit.pending" || true
+
 # 6) 배포(검사 → 전환 → 실패하면 롤백)
 say "배포 요청"
 # 이전 배포의 status.json 을 지운다. 안 지우면 데몬이 '바뀐 것 없음'으로

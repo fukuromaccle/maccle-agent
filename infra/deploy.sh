@@ -220,6 +220,32 @@ if [ "$fails" -gt 0 ]; then
   exit 6
 fi
 
+# 설치 커밋 기록을 갱신한다.
+#   이걸 빼먹으면 update_check 가 옛 커밋과 GitHub 최신을 비교해,
+#   이미 최신 코드를 돌리는데도 '업데이트 있음'이라고 표시한다
+#   (2026-12-08 신고: "내 맥클이 제일 최신인데 업데이트가 있다고 뜬다").
+PEND="$SHARED/state/deploy_commit.pending"
+if [ -f "$PEND" ]; then
+  NEWC=$(head -1 "$PEND" | tr -d '[:space:]')
+  if [ -n "$NEWC" ]; then
+    printf '%s\n' "$NEWC" > "$SHARED/state/installed_commit"
+    "$PYBIN" - "$SB/app/version.json" "$NEWC" <<'PYJSON' 2>/dev/null || true
+import json, sys, time
+p, sha = sys.argv[1], sys.argv[2]
+d = {"name": "maccle"}
+try:
+    d = json.load(open(p))
+except Exception:
+    pass
+d["commit"] = sha
+d["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+open(p, "w").write(json.dumps(d, ensure_ascii=False, indent=1))
+PYJSON
+    say "설치 커밋 기록: $NEWC"
+  fi
+  rm -f "$PEND"
+fi
+
 say "배포 완료: $SB_NAME"
 status "done" true "전환 완료: $SB_NAME" "{\"slot\":\"$SB_NAME\"}"
 rm -f "$DEP/trigger.json"
