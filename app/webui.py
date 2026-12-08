@@ -5510,13 +5510,23 @@ function renderUpdate(u){
   }
   if(u.state==='current'){
     tag.textContent='최신'; tag.className='tag on';
-    body.innerHTML=rows+'<div class="upd-note">최신입니다.</div>'+depNote;
+    /* 이 맥에만 있는 커밋(아직 GitHub 에 안 올림)이면 그렇다고 밝힌다.
+       예전엔 해시가 다르다는 이유로 '업데이트 있음'이라며 되돌리라고 권했다. */
+    const note = u.ahead
+      ? '최신입니다. 이 맥에만 있는 변경이 GitHub 보다 앞서 있어요(아직 안 올린 커밋).'
+      : '최신입니다.';
+    body.innerHTML=rows+'<div class="upd-note">'+note+'</div>'+depNote;
     btn.disabled=true; btn.textContent='최신';
   }else if(u.state==='behind'){
     tag.textContent='업데이트 있음'; tag.className='tag off';
     body.innerHTML=rows+
       '<div class="upd-note">'+(u.message?esc(u.message):'새 버전이 올라왔어요.')+'</div>'+depNote;
     btn.disabled=false; btn.textContent='최신으로 업데이트';
+  }else if(u.state==='diverged'){
+    tag.textContent='갈래 나뉨'; tag.className='tag off';
+    body.innerHTML=rows+
+      '<div class="upd-note">이 맥과 GitHub 이 서로 다른 갈래예요. 업데이트하면 GitHub 쪽으로 맞춥니다.</div>'+depNote;
+    btn.disabled=false; btn.textContent='GitHub 에 맞추기';
   }else if(u.state==='unknown'){
     tag.textContent='버전 모름'; tag.className='tag';
     body.innerHTML=rows+

@@ -63,22 +63,44 @@ print(((d.get("commit") or {}).get("committer") or {}).get("date") or "")
   fi
 fi
 
+# 커밋 해시는 크기 비교가 안 된다. '다르다'만 보고 behind 로 판정하면,
+# 이 맥에만 있는 커밋(아직 GitHub 에 안 올린 것)을 '뒤처졌다'고 잘못 말하고
+# 최신으로 맞추라고 권해 오히려 되돌린다(2026-12-09 신고).
+# GitHub compare 로 방향을 확인한다: ahead = 이 맥이 더 새것.
+ahead=0
 if [ -z "$cur" ]; then
   state="unknown"
 elif [ "$cur" = "$latest" ]; then
   state="current"
 else
-  state="behind"
+  cmp_json=$(curl -sS -m 12 "https://api.github.com/repos/$REPO/compare/$latest...$cur" 2>/dev/null || true)
+  cmp_status=""
+  if [ -n "$cmp_json" ]; then
+    cmp_status=$(printf '%s' "$cmp_json" | /usr/bin/python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+print(d.get("status") or "")
+' 2>/dev/null)
+  fi
+  if [ "$cmp_status" = "ahead" ] || [ "$cmp_status" = "identical" ]; then
+    state="current"; ahead=1
+  elif [ "$cmp_status" = "diverged" ]; then
+    state="diverged"
+  else
+    state="behind"
+  fi
 fi
 
 if [ "$JSON" = 1 ]; then
-  printf '{"ok":true,"state":"%s","installed":"%s","installed_at":"%s","latest":"%s","message":"%s","at":"%s"}\n' \
-    "$state" "$cur" "$cur_at" "$latest" "$latest_msg" "$latest_at"
+  printf '{"ok":true,"state":"%s","ahead":%s,"installed":"%s","installed_at":"%s","latest":"%s","message":"%s","at":"%s"}\n' \
+    "$state" "$ahead" "$cur" "$cur_at" "$latest" "$latest_msg" "$latest_at"
   exit 0
 fi
 
 case "$state" in
-  current) echo "최신입니다 ($latest)";;
+  current) [ "$ahead" = 1 ] && echo "최신입니다 (이 맥이 GitHub 보다 앞섬: $cur)" || echo "최신입니다 ($latest)";;
   behind)  echo "업데이트 있음: $cur → $latest"; echo "  $latest_msg";;
+  diverged) echo "갈래가 나뉘었습니다: 이 맥 $cur · GitHub $latest";;
   *)       echo "설치된 버전을 모릅니다(설치 기록 없음). 최신은 $latest 입니다.";;
 esac
