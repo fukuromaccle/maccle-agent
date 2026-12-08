@@ -419,7 +419,7 @@ TOOLS = [{
                         "결과의 map 주소를 답에 그대로 링크로 넣어라.",
          "parameters": {"type": "OBJECT", "properties": {
              "action": {"type": "STRING", "description": "where | find | route | near"},
-             "place": {"type": "STRING", "description": "찾을 장소 이름(find) 또는 주변 검색의 기준 지점(near)"},
+             "place": {"type": "STRING", "description": "찾을 장소 이름(find, 쉼표로 여러 곳을 한 번에 넘길 수 있다) 또는 주변 검색의 기준 지점(near)"},
              "start": {"type": "STRING", "description": "출발지(route)"},
              "end": {"type": "STRING", "description": "도착지(route)"},
              "mode": {"type": "STRING", "description": "driving | walking | cycling (route, 기본 driving)"},
@@ -650,6 +650,7 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
   "지도 보기" 같은 별도 링크 줄을 따로 붙이지 마라. 주소·장소 이름이 여러 개면 각각에 건다.
 - 국내 장소는 결과의 주소가 이미 네이버 지도 링크이고, 해외는 구글 지도 링크다. 주소를 바꾸거나 새로 만들지 말고 받은 그대로 쓴다.
 - **답에 특정 장소 이름이 하나라도 나오면(역·공항·가게·건물·숙소·관광지) 그 장소마다 map 도구 find 로 지도 주소를 받아 이름에 링크를 건다.** 검색이나 네 지식으로 답하는 경우에도 마찬가지다. 지도 도구를 부르지 않고 장소 이름만 줄줄이 적는 답은 틀린 답으로 본다.
+- **장소가 여러 곳이면 find 를 place="하카타역, 후쿠오카 공항, 캐널시티" 처럼 쉼표로 묶어 한 번에 부른다.** 하나씩 부르면 단계를 다 써서 답을 못 낸다. 지도 찾기에 3단계 넘게 쓰지 마라.
 - 장소 이름이 영어·일본어로만 잡히면 한글 이름으로 한 번 더 find 해 본다(예: 하카타역 → Hakata Station). 그래도 못 찾으면 그 이름은 링크 없이 두고, 찾은 것만 링크한다.
 - where 는 IP 추정이라 정확하지 않다. 사용자가 "내 위치"를 물으면 추정이라고 밝힌다.
 - 주소·전화는 OpenStreetMap 자료라 실제 가게와 다를 수 있다. 확정 정보(영업시간·예약)는 없다고 말한다.
@@ -2012,10 +2013,29 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                % (w["place"] or "모름", w["source"], w["map"])
                                if w.get("lat") else "위치를 알 수 없다.")
                     elif _act == "find":
-                        rows = _pl.geocode(args.get("place") or "", 3)
-                        obs = ("장소 %d곳:\n" % len(rows) + "\n".join(
-                            "- %s | %s\n  지도: %s" % (r["name"], r["address"], r["map"])
-                            for r in rows)) if rows else "그런 이름의 장소를 찾지 못했다."
+                        # 장소가 여러 개면 한 번에 몰아서 찾는다.
+                        # 하나씩 부르면 단계 한도에 걸려 답을 못 낸다(2026-12-08).
+                        import re as _re
+                        _q = args.get("place") or ""
+                        _names = [x.strip() for x in _re.split(r"[,;\n·|]+", _q) if x.strip()] or [_q]
+                        _blocks = []
+                        _miss = []
+                        for _nm in _names[:8]:
+                            try:
+                                _rows = _pl.geocode(_nm, 2)
+                            except Exception:
+                                _rows = []
+                            if _rows:
+                                _blocks.append("[%s]\n" % _nm + "\n".join(
+                                    "  - %s | %s\n    지도: %s" % (r["name"], r["address"], r["map"])
+                                    for r in _rows))
+                            else:
+                                _miss.append(_nm)
+                        obs = ("장소 %d곳:\n" % len(_names) + "\n".join(_blocks)) if _blocks else ""
+                        if _miss:
+                            obs += ("\n" if obs else "") + "못 찾은 이름: " + ", ".join(_miss)
+                        if not obs:
+                            obs = "그런 이름의 장소를 찾지 못했다."
                     elif _act == "route":
                         r = _pl.route(args.get("start") or "", args.get("end") or "",
                                       (args.get("mode") or "driving").lower())
@@ -2477,9 +2497,35 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             push_tool_result(name, obs)
 
         seen = "\n".join(f"- {h}" for h in history[-6:]) or "(없음)"
-        answer = ("⚠️ 끝까지 확인하지 못했어요. 단계 한도에 걸렸습니다.\n"
-                  "지금까지 한 일:\n" + seen + "\n\n"
-                  "다시 시키시면 이어서 하거나, 조건을 좁혀 주시면 더 빨리 됩니다.")
+        # 단계를 다 썼어도 '한도에 걸렸다'만 내보내지 않는다.
+        # 지금까지 모은 것으로 한 번 더 답을 쓰게 한다(2026-12-08:
+        # 지도 링크를 장소마다 찾다가 단계를 다 써서 답이 통째로 사라졌다).
+        salvage = ""
+        try:
+            _ask = ("지금까지 확인한 내용만으로 사용자의 요청에 답을 써라. "
+                    "더 알아보지 말고, 모르는 부분은 모른다고 밝혀라. "
+                    "확인한 장소 이름에는 지도 링크를 걸어라.")
+            if use_gemini:
+                contents.append({"role": "user", "parts": [{"text": _ask}]})
+                resp = gemini_call(model, prune_contents(contents), sys_prompt,
+                                   tools=TOOLS, caller="agent", job_id=job_id,
+                                   step=max_steps + 1)
+                cand = (resp.get("candidates") or [{}])[0]
+                salvage = "".join(pt.get("text", "") for pt in
+                                  ((cand.get("content") or {}).get("parts") or [])).strip()
+            else:
+                messages.append({"role": "user", "content": _ask})
+                resp = ollama_call(model, messages)
+                salvage = ((resp.get("message") or {}).get("content") or "").strip()
+        except Exception as e:
+            emit("log", text="마무리 답을 쓰지 못했습니다(%s)" % type(e).__name__)
+
+        if salvage and len(salvage) > 40:
+            answer = salvage
+        else:
+            answer = ("⚠️ 끝까지 확인하지 못했어요. 단계 한도에 걸렸습니다.\n"
+                      "지금까지 한 일:\n" + seen + "\n\n"
+                      "다시 시키시면 이어서 하거나, 조건을 좁혀 주시면 더 빨리 됩니다.")
         emit("done", answer=answer)
         return answer
 
