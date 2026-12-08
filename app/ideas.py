@@ -99,6 +99,40 @@ def context_text() -> str:
                      ("\n".join(w) if w else "(없음)"))
     except Exception:
         pass
+    # ★최근에 사용자가 실제로 시킨 일과 내가 한 일.
+    #   제안이 뻔한 기능 소개로 흐르는 가장 큰 이유는 '지금 무슨 일이
+    #   진행 중인지'를 몰라서다. 대화가 재료에 없으면 모델은 일반론을 쓴다.
+    try:
+        import store as _store
+        ms = _store.read_messages(40)
+        lines = []
+        for m in ms:
+            t = (m.get("text") or "").strip().replace("\n", " ")
+            if not t or t == "생각 중…":
+                continue
+            who = "사용자" if m.get("role") == "user" else "나"
+            lines.append("- %s: %s" % (who, t[:160]))
+        if lines:
+            parts.append("[최근 대화 — 여기서 이어지는 일을 제안하라]\n" +
+                         "\n".join(lines[-24:]))
+    except Exception:
+        pass
+    # 요즘 실패했거나 막힌 일 — "그거 다시 해 볼까요"가 가장 쓸모 있다.
+    try:
+        st = _store.read_messages(60)
+        fails = []
+        for m in st:
+            if m.get("role") != "assistant":
+                continue
+            t = (m.get("text") or "")
+            if any(k in t for k in ("실패", "못 했", "안 됐", "막혔", "오류",
+                                    "다시 시도", "로그인이 필요", "권한")):
+                fails.append("- " + t.strip().replace("\n", " ")[:120])
+        if fails:
+            parts.append("[요즘 막혔던 일 — 되짚어 볼 만하다]\n" +
+                         "\n".join(fails[-5:]))
+    except Exception:
+        pass
     try:
         gs = []
         for f in sorted(GOALS.glob("*.md"))[:8]:
@@ -122,23 +156,30 @@ PROMPT = """너는 사용자의 맥에서 일하는 비서다. 사용자가 '이
 {ctx}
 
 [만드는 규칙]
-- **지금 실제로 할 수 있는 일**만. 저장된 로그인이 없어 못 하는 사이트는 "로그인만 넣으면
-  매일 확인해 드릴 수 있어요"처럼 조건을 밝혀 쓴다. 할 수 없는 걸 할 수 있다고 쓰지 마라.
-- 이미 걸어 둔 예약·감시는 빼라. 같은 일을 또 제안하지 마라.
-- **아래 [지금 떠 있는 제안]과 같은 일은 다시 만들지 마라.** 다른 각도·다른 갈래로 만들어라.
-  정말 새로 만들 게 없으면 개수를 줄여도 된다.
+1) **가장 중요한 것 — 구체적으로.** "구독 정리", "일정 확인", "가격 비교" 같은
+   뻔한 기능 소개는 쓰지 마라. 그건 사용자가 이미 아는 것이고, 눌러도 새로울 게 없다.
+   반드시 [최근 대화]·[요즘 막혔던 일]·[목표] 에서 **실제로 이름이 나온 것**을 잡아라.
+   예: "구독 정리해 줘" (X) → "아고다 12/29 자동결제 2건 막혔는지 확인" (O)
+   이름·날짜·금액·사이트가 들어가야 한다. 재료에 없는 이름은 지어내지 마라.
+2) **이미 한 일은 다시 제안하지 마라.** [이미 걸어 둔 예약]·[지켜보는 중인 페이지]·
+   [지금 떠 있는 제안] 과 같은 일은 빼라. 정말 새로 만들 게 없으면 개수를 줄여라.
+   개수를 채우려고 아무거나 넣지 마라. 3개만 좋아도 3개만 내라.
+3) **지금 실제로 할 수 있는 일**만. 저장된 로그인이 없어 못 하는 사이트는
+   "로그인만 넣으면 매일 확인해 드릴 수 있어요"처럼 조건을 밝혀라.
+   전화 걸기·문자 보내기는 아직 못 한다. 그런 제안은 만들지 마라.
+4) **끝이 보이는 일**로 만들어라. "알아봐 줘"로 끝나면 사용자는 뭘 얻는지 모른다.
+   결과물이 뭔지 분명해야 한다(표·목록·금액·예약 완료·확인 여부).
+5) 갈래를 섞어라: 혜택(카드·포인트·환급) / 생활 정리(구독·청구서·일정) /
+   찾기·조사 / 예약·여행 / 문서·업무.
 
-[지금 떠 있는 제안 — 겹치지 않게]
-{existing}
-- 오늘·이번 주에 실제로 쓸모 있는 것 우선. 두루뭉술한 기능 소개 금지.
-- 서로 다른 갈래로 섞어라: 혜택(카드·포인트·환급), 생활 정리(구독·청구서·일정),
-  찾기·조사(가격 비교·정보 찾기), 예약·여행, 문서·업무(정리·요약).
-- **전화 걸기·문자 보내기는 아직 못 한다. 그런 제안은 만들지 마라.**
-- 각 항목:
-  "title": 20자 안쪽 명령형 한 줄 (예: "이번 달 구독료 정리해 줘")
-  "body": 왜 지금 쓸모 있는지 2문장. 사용자 상황을 근거로.
-  "request": 실제로 눌렀을 때 나에게 보낼 문장(그대로 실행 가능하게 구체적으로)
+[각 항목]
+  "title": 20자 안쪽, 사용자가 읽고 바로 뜻이 통하는 한 줄
+  "body": 왜 지금 쓸모 있는지 2문장. **사용자 상황을 근거로** (대화·기억에서).
+  "request": 눌렀을 때 나에게 보낼 문장. 그대로 실행 가능하게 구체적으로.
   "category": 다음 중 하나 — {cats}
+
+[지금 떠 있는 제안 — 이것과 겹치지 마라]
+{existing}
 
 JSON 배열만 출력해라. 설명·코드펜스 없이.
 [{{"title":"...","body":"...","request":"...","category":"..."}}]"""
@@ -200,6 +241,43 @@ def _gen_local(prompt):
     return (j.get("message") or {}).get("content") or ""
 
 
+# 구체적인 근거(숫자·날짜·금액·고유명사) 없이 '~정리·~확인·~비교'만 있는 제목은
+# 눌러도 새로울 게 없다. 그런 카드를 거른다.
+#   판정: 제목에 ①숫자·날짜·금액이 있거나 ②'뻔한 말'이 아닌 고유명사가
+#   2개 이상 있으면 통과. 둘 다 없으면 뻔한 제안으로 본다.
+_DETAIL = re.compile(r"\d|원|만원|월|일|건|개|주|시|분")
+_FILLER = {
+    "정리", "확인", "점검", "비교", "조사", "알림", "목록", "내역", "요약",
+    "이번", "오늘", "내일", "다음", "지금", "최근", "관련", "대한", "해서",
+    "해줘", "해", "줘", "좀", "것", "수", "때", "안", "못", "더", "잘",
+}
+# 낱말 하나로도 대상이 분명한 것들.
+_TARGETS = {
+    "구독료", "카드값", "보험료", "월세", "관리비", "통신비", "공과금",
+    "연말정산", "실손", "청구", "환급", "적립금", "포인트", "유모차",
+    "항공권", "숙소", "택배", "반품", "예약",
+}
+
+
+def _too_vague(title: str, body: str, req: str) -> bool:
+    """재료에 근거한 구체성이 없는 뻔한 제안인가."""
+    t = (title or "").strip()
+    if len(t) < 6:
+        return True
+    # ① 제목이나 요청에 숫자·날짜·금액이 있으면 구체적이다.
+    if _DETAIL.search(t) or _DETAIL.search(req or ""):
+        return False
+    # ② 뻔한 말이 아닌 낱말이 2개 이상이면 고유명사가 있다고 본다.
+    words = [w for w in re.findall(r"[가-힣]{2,}", t) if w not in _FILLER]
+    if len(words) >= 2:
+        return False
+    # 낱말이 하나뿐이어도 그게 '구독료'처럼 대상이 분명한 명사면 통과시킨다.
+    # (구독료·카드값·보험료·월세처럼 셀 수 있는 대상)
+    if words and words[0] in _TARGETS:
+        return False
+    return True
+
+
 def generate(force=False) -> dict:
     d = load()
     if not force and d.get("ideas") and (time.time() - d.get("generated_at", 0)) < STALE_SEC:
@@ -213,20 +291,19 @@ def generate(force=False) -> dict:
     shown = [x.get("title") for x in (d.get("ideas") or []) if x.get("title")]
     existing = "\n".join("- " + t for t in shown[:20]) or "(없음)"
     prompt = PROMPT.format(n=n, when=time.strftime("%Y-%m-%d %H:%M"),
-                           ctx=context_text()[:6000], cats=", ".join(CATEGORIES),
+                           ctx=context_text()[:9000], cats=", ".join(CATEGORIES),
                            existing=existing)
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.7, "maxOutputTokens": 3000},
     }
     txt = None
-    # 1순위: 로컬 26B(ollama). 순수 JSON 생성이라 로컬로 충분하고 API 과금이 없다.
-    try:
-        txt = _gen_local(prompt)
-    except Exception:
-        txt = None
-    # 2순위(폴백): 로컬이 없거나 실패하면 flash-lite 로.
-    if not txt:
+    # ★1순위를 API(flash-lite)로 바꾼다.
+    #   로컬 26B 는 재료를 줘도 '구독 정리' 같은 일반론으로 흐르고,
+    #   사용자가 이미 아는 기능 소개만 늘어놓았다(2026-12-08 지적:
+    #   제안이 쓸모없다). 카드 하나가 눌리면 작업 한 건이 통째로 도는
+    #   자리라, 여기서만큼은 판단이 나은 모델을 쓴다. 값은 flash-lite 수준.
+    if key:
         try:
             with httpx.Client(timeout=120) as c:
                 r = c.post(f"{GEMINI_BASE}/{_cfg.model_lite()}:generateContent",
@@ -242,7 +319,13 @@ def generate(force=False) -> dict:
                 txt = "".join(p.get("text", "") for p in
                               ((cand.get("content") or {}).get("parts") or []))
         except Exception:
-            return d
+            txt = None
+    # 2순위(폴백): API 가 안 되면 로컬 26B.
+    if not txt:
+        try:
+            txt = _gen_local(prompt)
+        except Exception:
+            txt = None
     if not txt:
         return d
 
@@ -256,7 +339,7 @@ def generate(force=False) -> dict:
         return d
 
     dismissed = set(d.get("dismissed") or [])
-    have = " ".join((x.get("title") or "") for x in d.get("ideas") or [])
+    seen_titles = set()
     out = []
     for i, it in enumerate(raw):
         title = (it.get("title") or "").strip()[:60]
@@ -270,6 +353,13 @@ def generate(force=False) -> dict:
         iid = "i-" + str(abs(hash(title)) % 10**8)
         if iid in dismissed or title in dismissed:
             continue
+        # 뻔한 기능 소개는 카드로 띄워도 눌리지 않는다. 재료에 근거가 없는
+        # 두루뭉술한 제목을 걸러 낸다(2026-12-08 사용자 지적: 제안이 쓸모없다).
+        if _too_vague(title, body, req):
+            continue
+        if title in seen_titles:
+            continue
+        seen_titles.add(title)
         out.append({"id": iid, "title": title, "body": body,
                     "request": req, "category": cat})
         if len(out) >= MAX_IDEAS:
