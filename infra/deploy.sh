@@ -229,8 +229,10 @@ if [ -f "$PEND" ]; then
   NEWC=$(head -1 "$PEND" | tr -d '[:space:]')
   if [ -n "$NEWC" ]; then
     printf '%s\n' "$NEWC" > "$SHARED/state/installed_commit"
-    "$PYBIN" - "$SB/app/version.json" "$NEWC" <<'PYJSON' 2>/dev/null || true
-import json, sys, time
+    # ★전환 직후 슬롯은 a-w 로 잠겨 있다. chmod 없이 쓰면 조용히 실패해
+    #   version.json 이 옛 커밋에 머문다(2026-12-08 실측).
+    "$PYBIN" - "$SB/app/version.json" "$NEWC" <<'PYJSON' 2>&1 | while read -r l; do say "  $l"; done
+import json, os, stat, sys, time
 p, sha = sys.argv[1], sys.argv[2]
 d = {"name": "maccle"}
 try:
@@ -239,7 +241,17 @@ except Exception:
     pass
 d["commit"] = sha
 d["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+try:
+    m = os.stat(p).st_mode
+    os.chmod(p, m | stat.S_IWUSR)
+except Exception:
+    pass
 open(p, "w").write(json.dumps(d, ensure_ascii=False, indent=1))
+try:
+    os.chmod(p, os.stat(p).st_mode & ~stat.S_IWUSR)
+except Exception:
+    pass
+print("version.json =", sha)
 PYJSON
     say "설치 커밋 기록: $NEWC"
   fi
