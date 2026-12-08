@@ -4832,14 +4832,42 @@ function renderUpdate(u){
 }
 function updateAsk(){
   const lat=(UPD&&UPD.latest)||'최신';
-  if(!confirm('GitHub 최신본('+lat+')으로 업데이트할까요?\n\n지금 도는 코드는 그대로 두고, 검사를 통과한 뒤에만 바뀝니다. 검사에 실패하면 자동으로 되돌아갑니다. 대화·기억·설정은 건드리지 않습니다.')) return;
-  const btn=document.getElementById('upd-btn'), body=document.getElementById('upd-body');
+  if(!confirm('GitHub 최신본('+lat+')으로 업데이트할까요?\n\n지금 도는 코드는 그대로 두고, 검사를 통과한 뒤에만 바뀝니다. 검사에 실패하면 자동으로 되돌아갑니다. 대화·기억·설정은 건드리지 않습니다.\n\n업데이트 중에는 화면이 잠깐 안 열릴 수 있어요.')) return;
+  const btn=document.getElementById('upd-btn'), body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
   btn.disabled=true; btn.textContent='업데이트 중…';
+  if(tag){tag.textContent='업데이트 중';tag.className='tag';}
   if(body) body.textContent='받아서 검사하는 중이에요. 1~3분쯤 걸립니다.';
   fetch('/api/update/apply',{method:'POST'}).then(r=>r.json()).then(j=>{
-    if(j.ok){ toast('업데이트했어요. 화면을 새로 고칩니다'); setTimeout(()=>location.reload(),1200); }
-    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); setTimeout(()=>updateCheck(true),1500); }
-  }).catch(()=>{ toast('업데이트하지 못했어요'); updateCheck(true); });
+    if(j.started||j.ok){ watchUpdate(0); }
+    else{ toast(j.reason||'업데이트하지 못했어요'); updateCheck(true); }
+  }).catch(()=>{ watchUpdate(0); });
+}
+let UPDWATCH=null;
+function watchUpdate(n){
+  if(UPDWATCH) clearTimeout(UPDWATCH);
+  const body=document.getElementById('upd-body'), btn=document.getElementById('upd-btn'), tag=document.getElementById('upd-tag');
+  fetch('/api/update/progress').then(r=>r.json()).then(d=>{
+    const st=d.state||{};
+    if(body){
+      if(d.running){
+        const last=(d.tail||'').split('\n').filter(Boolean).slice(-2).join(' · ');
+        body.textContent='업데이트 중이에요. '+(last||'준비 중…');
+      }else if(st.state==='current'){
+        body.innerHTML='지금 <b>'+esc(st.latest||'')+'</b> 로 최신입니다.';
+        if(tag){tag.textContent='최신';tag.className='tag on';}
+        if(btn){btn.disabled=true;btn.textContent='최신';}
+        toast('업데이트 끝났어요');
+        setTimeout(()=>location.reload(),1200);
+        return;
+      }else if(st.state==='behind'){
+        body.innerHTML='아직 <b>'+esc(st.installed||'')+'</b> 입니다. 최신은 <b>'+esc(st.latest||'')+'</b>.';
+        if(tag){tag.textContent='업데이트 있음';tag.className='tag off';}
+        if(btn){btn.disabled=false;btn.textContent='최신으로 업데이트';}
+        if(n>2){ toast('업데이트가 끝나지 않았어요. 로그를 확인해 주세요'); return; }
+      }
+    }
+    if(n<120) UPDWATCH=setTimeout(()=>watchUpdate(n+1),3000);
+  }).catch(()=>{ if(n<120) UPDWATCH=setTimeout(()=>watchUpdate(n+1),4000); });
 }
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{

@@ -5270,14 +5270,42 @@ function renderUpdate(u){
 }
 function updateAsk(){
   const lat=(UPD&&UPD.latest)||'최신';
-  if(!confirm('GitHub 최신본('+lat+')으로 업데이트할까요?\n\n지금 도는 코드는 그대로 두고, 검사를 통과한 뒤에만 바뀝니다. 검사에 실패하면 자동으로 되돌아갑니다. 대화·기억·설정은 건드리지 않습니다.')) return;
-  const btn=document.getElementById('upd-btn'), body=document.getElementById('upd-body');
+  if(!confirm('GitHub 최신본('+lat+')으로 업데이트할까요?\n\n지금 도는 코드는 그대로 두고, 검사를 통과한 뒤에만 바뀝니다. 검사에 실패하면 자동으로 되돌아갑니다. 대화·기억·설정은 건드리지 않습니다.\n\n업데이트 중에는 화면이 잠깐 안 열릴 수 있어요.')) return;
+  const btn=document.getElementById('upd-btn'), body=document.getElementById('upd-body'), tag=document.getElementById('upd-tag');
   btn.disabled=true; btn.textContent='업데이트 중…';
+  if(tag){tag.textContent='업데이트 중';tag.className='tag';}
   if(body) body.textContent='받아서 검사하는 중이에요. 1~3분쯤 걸립니다.';
   fetch('/api/update/apply',{method:'POST'}).then(r=>r.json()).then(j=>{
-    if(j.ok){ toast('업데이트했어요. 화면을 새로 고칩니다'); setTimeout(()=>location.reload(),1200); }
-    else{ toast(j.reason||j.result||'업데이트하지 못했어요'); setTimeout(()=>updateCheck(true),1500); }
-  }).catch(()=>{ toast('업데이트하지 못했어요'); updateCheck(true); });
+    if(j.started||j.ok){ watchUpdate(0); }
+    else{ toast(j.reason||'업데이트하지 못했어요'); updateCheck(true); }
+  }).catch(()=>{ watchUpdate(0); });
+}
+let UPDWATCH=null;
+function watchUpdate(n){
+  if(UPDWATCH) clearTimeout(UPDWATCH);
+  const body=document.getElementById('upd-body'), btn=document.getElementById('upd-btn'), tag=document.getElementById('upd-tag');
+  fetch('/api/update/progress').then(r=>r.json()).then(d=>{
+    const st=d.state||{};
+    if(body){
+      if(d.running){
+        const last=(d.tail||'').split('\n').filter(Boolean).slice(-2).join(' · ');
+        body.textContent='업데이트 중이에요. '+(last||'준비 중…');
+      }else if(st.state==='current'){
+        body.innerHTML='지금 <b>'+esc(st.latest||'')+'</b> 로 최신입니다.';
+        if(tag){tag.textContent='최신';tag.className='tag on';}
+        if(btn){btn.disabled=true;btn.textContent='최신';}
+        toast('업데이트 끝났어요');
+        setTimeout(()=>location.reload(),1200);
+        return;
+      }else if(st.state==='behind'){
+        body.innerHTML='아직 <b>'+esc(st.installed||'')+'</b> 입니다. 최신은 <b>'+esc(st.latest||'')+'</b>.';
+        if(tag){tag.textContent='업데이트 있음';tag.className='tag off';}
+        if(btn){btn.disabled=false;btn.textContent='최신으로 업데이트';}
+        if(n>2){ toast('업데이트가 끝나지 않았어요. 로그를 확인해 주세요'); return; }
+      }
+    }
+    if(n<120) UPDWATCH=setTimeout(()=>watchUpdate(n+1),3000);
+  }).catch(()=>{ if(n<120) UPDWATCH=setTimeout(()=>watchUpdate(n+1),4000); });
 }
 function loadSettings(){
   fetch('/api/settings').then(r=>r.json()).then(d=>{
@@ -6931,9 +6959,17 @@ def api_update_check():
     return _update_state(force=True)
 
 
+_UPDATE_JOB = {"pid": None, "at": 0.0}
+
+
 @app.post("/api/update/apply")
 def api_update_apply():
-    """원클릭 업데이트. 대기 슬롯에 받아 검사·전환한다(실패하면 자동 롤백)."""
+    """원클릭 업데이트.
+
+    배포가 슬롯을 바꾸면 이 웹 서버가 재시작되므로, 요청 안에서 기다리면
+    응답이 끊긴다(2026-12-08 실제 사고). 그래서 **서버와 분리된 프로세스**로
+    띄우고 곧바로 돌려준다. 진행 상태는 /api/update/check 로 따라간다.
+    """
     script = ROOT / "scripts" / "update_apply.sh"
     if not script.exists():
         return JSONResponse({"ok": False, "reason": "업데이트 스크립트가 없어요"})
@@ -6941,28 +6977,44 @@ def api_update_apply():
     if st.get("state") == "current":
         return JSONResponse({"ok": True, "state": "current",
                              "reason": "이미 최신이에요"})
+    logf = AGENT / "logs" / "update.log"
+    logf.parent.mkdir(parents=True, exist_ok=True)
     try:
-        p = subprocess.run(["/bin/bash", str(script)],
-                           capture_output=True, text=True, timeout=300)
-        out = (p.stdout or "").strip().splitlines()
-        last = out[-1] if out else ""
-        _UPDATE_CACHE["at"] = 0.0
-        done = last.startswith("UPDATED") or last.startswith("ALREADY_CURRENT")
-        reason = ""
-        if last.startswith("ROLLED_BACK"):
-            reason = "검사에서 걸려 이전 버전으로 되돌렸어요. 지금 쓰시던 버전 그대로입니다."
-        elif last.startswith("FAILED"):
-            reason = "검사에 실패해 바뀌지 않았어요. 로그를 확인해 주세요."
-        elif last.startswith("PENDING"):
-            reason = "아직 적용 중이에요. 1분쯤 뒤 설정에서 다시 확인해 주세요."
-        elif last.startswith("MISMATCH"):
-            reason = "배포는 끝났지만 새 코드가 반영되지 않았어요. 다시 한 번 눌러 주세요."
-        return JSONResponse({"ok": done, "result": last, "reason": reason,
-                             "tail": "\n".join(out[-6:])})
-    except subprocess.TimeoutExpired:
-        return JSONResponse({"ok": False, "reason": "시간이 오래 걸려요. 잠시 뒤 설정에서 다시 확인해 주세요."})
+        with open(logf, "a") as fh:
+            # setsid 로 새 세션에 띄운다 — 웹 서버가 재시작돼도 계속 돈다.
+            proc = subprocess.Popen(
+                ["/bin/bash", "-lc",
+                 f"exec /bin/bash {str(script)} >> {str(logf)} 2>&1"],
+                stdout=fh, stderr=fh, stdin=subprocess.DEVNULL,
+                start_new_session=True, close_fds=True)
+        _UPDATE_JOB.update({"pid": proc.pid, "at": time.time()})
+        return JSONResponse({"ok": True, "started": True, "pid": proc.pid,
+                             "reason": "업데이트를 시작했어요"})
     except Exception as e:
-        return JSONResponse({"ok": False, "reason": "%s: %s" % (type(e).__name__, str(e)[:100])})
+        return JSONResponse({"ok": False,
+                             "reason": "%s: %s" % (type(e).__name__, str(e)[:100])})
+
+
+@app.get("/api/update/progress")
+def api_update_progress():
+    """업데이트가 도는 중인지, 어디까지 갔는지 짧게 알려 준다."""
+    logf = AGENT / "logs" / "update.log"
+    tail = ""
+    try:
+        lines = logf.read_text(errors="ignore").splitlines()[-8:]
+        tail = "\n".join(lines)
+    except Exception:
+        pass
+    pid = _UPDATE_JOB.get("pid")
+    running = False
+    if pid:
+        try:
+            os.kill(pid, 0)
+            running = True
+        except Exception:
+            running = False
+    return JSONResponse({"running": running, "tail": tail,
+                         "state": _update_state(force=True)})
 
 
 @app.get("/api/settings")
