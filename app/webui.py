@@ -4285,7 +4285,7 @@ function loadLib(){
 /* ---------- 오늘 맡겨 볼 일 ---------- */
 let ideaCat='전체';
 let ideaPoll=null, IDEA_GEN=false;
-let ideaFp='', ideaPollN=0;
+let ideaFp='', ideaPollN=0, ideaFpItems=[];
 function ideaSig(list){
   return (list||[]).map(x=>x.id||x.title).join('|');
 }
@@ -4376,12 +4376,18 @@ function loadIdeas(refresh){
         });
       }
       if(changed && ideaFp){
-        // 이미 보던 목록이 있는데 새 목록이 왔을 때만 알린다
-        const n=all.length;
-        toast('새 제안 '+n+'개를 준비했어요');
+        // 이미 보던 목록이 있는데 새 목록이 왔을 때만 알린다.
+        // '몇 개가 늘었는지'를 말해야 한다 — 전체 개수를 말하면
+        // 새로 만든 게 없어도 늘어난 것처럼 들린다.
+        const before=(ideaFpItems||[]).length;
+        const added=Math.max(0, all.length-before);
+        ideaFpItems=all.map(x=>x.id||x.title);
+        if(added) toast('새 제안 '+added+'개를 더 준비했어요');
+        else toast('새로 더할 제안이 없어요. 기존 제안을 그대로 뒀어요.');
       }
       if(changed) ideaFp=sig;
       else if(!ideaFp) ideaFp=sig;
+      if(!ideaFpItems.length) ideaFpItems=all.map(x=>x.id||x.title);
       syncIdeaBtn();
       renderIdeas(all);
       if(refresh && !gen && !changed){

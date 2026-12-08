@@ -37,7 +37,7 @@ MODEL = None  # config.model_lite / model_local 로 실행 시점 결정
 
 CATEGORIES = ["추천", "혜택", "생활 정리", "찾기·조사", "예약·여행", "일정·알림", "문서·업무"]
 
-MAX_IDEAS = 16
+MAX_IDEAS = 24
 STALE_SEC = 6 * 3600
 
 
@@ -278,6 +278,46 @@ def _too_vague(title: str, body: str, req: str) -> bool:
     return True
 
 
+def _norm(t: str) -> str:
+    """제목 비교용 — 띄어쓰기·문장부호·조사를 걷어 낸다."""
+    t = re.sub(r"[^0-9A-Za-z가-힣]", "", (t or "").lower())
+    for suf in ("해줘", "해주세요", "확인", "점검", "정리", "조회", "알려줘"):
+        if t.endswith(suf):
+            t = t[: -len(suf)]
+    return t
+
+
+_SYN = {"line": "라인", "gmail": "지메일", "kencis": "켄시스"}
+
+
+def _loose(t: str) -> str:
+    """영문 표기를 한글 동의어로 바꿔 비교한다."""
+    out = t
+    for k, v in _SYN.items():
+        out = out.replace(k, v)
+    return out
+
+
+def _similar(a: str, b: str) -> bool:
+    """같은 일을 두 번 카드로 띄우지 않기 위한 느슨한 중복 판정."""
+    # 영문/한글 표기(LINE↔라인)를 먼저 맞춘 뒤 비교한다.
+    na, nb = _loose(_norm(a)), _loose(_norm(b))
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    # 한쪽이 다른 쪽을 통째로 품으면 같은 일로 본다.
+    short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(short) >= 3 and short in long_:
+        return True
+    # 낱말이 크게 겹치면 같은 일로 본다(2-gram 자카드).
+    ga = {na[i:i + 2] for i in range(len(na) - 1)}
+    gb = {nb[i:i + 2] for i in range(len(nb) - 1)}
+    if not ga or not gb:
+        return False
+    return len(ga & gb) / len(ga | gb) >= 0.62
+
+
 def generate(force=False) -> dict:
     d = load()
     if not force and d.get("ideas") and (time.time() - d.get("generated_at", 0)) < STALE_SEC:
@@ -364,8 +404,22 @@ def generate(force=False) -> dict:
                     "request": req, "category": cat})
         if len(out) >= MAX_IDEAS:
             break
-    if out:
-        d = {"generated_at": time.time(), "ideas": out,
+    # ★기존 제안을 지우지 않고 더한다.
+    #   예전엔 새로 만들면 앞의 제안이 통째로 사라져, 아껴 둔 카드가
+    #   한 번 누르는 순간 없어졌다(2026-12-08 지적). 이제 겹치지 않는
+    #   새 제안만 뒤에 붙이고, 상한을 넘으면 오래된 것부터 정리한다.
+    keep = [x for x in (d.get("ideas") or []) if x.get("title")]
+    merged = keep[:]
+    for it in out:
+        if any(_similar(it["title"], x.get("title") or "") for x in merged):
+            continue
+        it["added_at"] = time.time()
+        merged.append(it)
+    # 상한을 넘으면 '오래된 것'부터 버린다(새로 온 카드는 남긴다).
+    if len(merged) > MAX_IDEAS:
+        merged = merged[-MAX_IDEAS:]
+    if out or not keep:
+        d = {"generated_at": time.time(), "ideas": merged,
              "dismissed": d.get("dismissed") or []}
         save(d)
     return d
