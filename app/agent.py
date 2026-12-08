@@ -1532,6 +1532,11 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             if wp:
                 dyn += ("\n\n[이미 걸어 둔 감시·브리핑]\n" + wp +
                         "\n같은 주소를 또 감시하지 마라.\n")
+            cp = store.channels_prompt()
+            dyn += ("\n\n[지금 알림이 나가는 채널]\n" + (cp if cp else "(없음)") +
+                    "\n알림·메시지를 어디로 보내는지 물으면 **이 목록만** 근거로 답하라. "
+                    "이미 연결된 채널을 '연동된 게 없다'고 말하지 마라. "
+                    "없는 앱을 설치하라고 하지 말고, 연결돼 있으면 바로 보내면 된다.\n")
             if skills:
                 dyn += "\n\n[이 일에 쓸 절차]\n" + skills[:2500]
             DYN_PREFIX[0] = dyn

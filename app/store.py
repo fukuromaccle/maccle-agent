@@ -382,6 +382,58 @@ def schedules_prompt():
 
 
 
+def channels_prompt():
+    """지금 실제로 알림이 나가는 채널을 프롬프트에 넣는다.
+
+    이게 없으면 이미 연결된 라인을 '연동된 게 없다'고 답한다(2026-12-08 실제 사고).
+    파일만 보고 판단하므로 네트워크를 타지 않는다.
+    """
+    out = []
+    try:
+        k = AGENT / "secrets" / "telegram.key"
+        if k.exists() and k.read_text().strip():
+            ch = None
+            try:
+                ch = json.loads((AGENT / "state" / "telegram_chat.json").read_text()).get("chat_id")
+            except Exception:
+                pass
+            out.append("- 텔레그램: " + ("연결됨 (폰에서 시키고 답을 받는다)" if ch
+                                          else "토큰만 있음(대화 미연결)"))
+    except Exception:
+        pass
+    try:
+        k = AGENT / "secrets" / "line.key"
+        if k.exists() and k.read_text().strip():
+            uid = None
+            try:
+                uid = json.loads((AGENT / "state" / "line_user.json").read_text()).get("user_id")
+            except Exception:
+                pass
+            if uid:
+                out.append("- 라인: 연결됨. LINE 공식 계정 '베베메모 알림'(@542amvdf) 으로 "
+                           "notify.line() 이 실제 발송한다. 친구추가 "
+                           "https://line.me/R/ti/p/@542amvdf")
+            else:
+                out.append("- 라인: 토큰만 있음(공식 계정에 말을 걸어 user id 를 등록해야 함)")
+    except Exception:
+        pass
+    try:
+        rows = []
+        for j in read_schedules():
+            if j.get("enabled") is False:
+                continue
+            v = (j.get("notify_via") or "").strip()
+            if v:
+                rows.append(f"  · {j.get('title','')[:28]} → {v}")
+        if rows:
+            out.append("- 예약별 알림 경로(notify_via):\n" + "\n".join(rows) +
+                       "\n  (경로를 안 정한 예약은 기본값 = 텔레그램만. 라인은 'line'/'both' 인 예약만)")
+    except Exception:
+        pass
+    return "\n".join(out)
+
+
+
 def read_skills(goal="", limit=3):
     """goal 과 관련된 스킬 문서를 골라 프롬프트에 넣는다."""
     if not SKILLS.exists():

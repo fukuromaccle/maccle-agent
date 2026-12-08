@@ -243,9 +243,9 @@ def notify(title: str, body: str, subtitle: str = "", phone: bool = True,
     """맥 알림 + 폰 알림. 하나라도 성공하면 True.
 
     via 로 폰 알림 경로를 고른다.
-      ""        기본 — 텔레그램 + 라인 (설정된 것 모두)
+      ""         기본 — 텔레그램만 (라인 무료 200건을 아낀다)
       "telegram" 텔레그램만
-      "line"     라인만 (무료 200건을 아끼려는 경우)
+      "line"     라인만 (베베메모 알림이 이렇게 쓰인다)
       "both"     둘 다
     """
     mac = mac_notify(title, body, subtitle)
@@ -256,8 +256,8 @@ def notify(title: str, body: str, subtitle: str = "", phone: bool = True,
     tg = ln = False
     if mode in ("", "both", "telegram"):
         tg = telegram(f"*{title}*\n{body}" if title else body)
-    if mode in ("", "both", "line"):
-        # 라인은 서식이 없다. 평문으로 보낸다.
+    if mode in ("both", "line"):
+        # 라인은 서식이 없다. 평문으로 보낸다. (기본값은 텔레그램만)
         ln = line(plain)
     return mac or tg or ln
 
