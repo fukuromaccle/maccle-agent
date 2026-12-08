@@ -1078,7 +1078,10 @@ html .cbox{
 
 /* PC: 슬림 레일(76px) — 아이콘만, 이름표는 작게 */
 @media (min-width:900px){
-  html{--rail:76px}
+  /* :root 로 써야 한다. html 선택자는 :root(0,1,0)보다 우선순위가 낮아
+     뒤에 오는 :root{--rail:232px} 에 밀린다 → 레일만 232px로 부풀고
+     그 안의 56px 버튼이 가운데 떠 '왼쪽 메뉴 폭이 크다'가 된다(2026-12-09 신고). */
+  :root{--rail:76px}
   html body{grid-template-columns:var(--rail) 1fr}
   html #tabbar{
     padding:16px 10px;gap:6px;align-items:center;
@@ -1501,7 +1504,6 @@ details.kcard .card-m{margin-top:0}
 .row.hide{display:none}
 /* ---------- 넓은 화면(PC): 왼쪽 세로 메뉴 + 넓은 대화창 ---------- */
 @media (min-width:900px){
-  :root{--rail:232px}
 
   /* 본문은 레일 오른쪽 전체를 쓴다 */
   body{display:grid;grid-template-columns:var(--rail) 1fr;grid-template-rows:auto 1fr;
@@ -1555,9 +1557,7 @@ details.kcard .card-m{margin-top:0}
   #drawer-panel{width:380px}
   #appview{left:var(--rail)}
 }
-@media (min-width:900px) and (max-width:1180px){
-  :root{--rail:200px}
-}
+
 /* ---------- 미니앱 ---------- */
 .apphero{
   background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--r-lg);
