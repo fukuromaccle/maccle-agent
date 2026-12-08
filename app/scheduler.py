@@ -162,6 +162,9 @@ def enqueue(job, now):
         "max_steps": int(job.get("max_steps", 22)),
         "scheduled": job.get("id"),
         "title": job.get("title", ""),
+        # 어디로 알릴지 — 스케줄마다 정한다("telegram" | "line" | "both").
+        # 비워 두면 예전처럼 텔레그램(+맥 알림)이다.
+        "notify_via": job.get("notify_via", ""),
     }
     (QUEUE / f"{jid}.json").write_text(json.dumps(payload, ensure_ascii=False))
     log(f"예약 실행: {job['id']} -> {jid}")

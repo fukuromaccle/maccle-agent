@@ -469,7 +469,8 @@ def run_job(job_path: Path):
         if notify:
             try:
                 head = (data.get("title") or ("예약" if data.get("scheduled") else "먼저 알림"))
-                notify.notify(head, answer)
+                # 스케줄이 정한 경로로 보낸다("line" 이면 라인만).
+                notify.notify(head, answer, via=data.get("notify_via") or "")
             except Exception:
                 pass
     else:

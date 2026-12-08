@@ -238,15 +238,27 @@ def line(text: str, user_id=None) -> bool:
         return False
 
 
-def notify(title: str, body: str, subtitle: str = "", phone: bool = True) -> bool:
-    """맥 알림 + (가능하면) 텔레그램 + 라인. 하나라도 성공하면 True."""
+def notify(title: str, body: str, subtitle: str = "", phone: bool = True,
+           via: str = "") -> bool:
+    """맥 알림 + 폰 알림. 하나라도 성공하면 True.
+
+    via 로 폰 알림 경로를 고른다.
+      ""        기본 — 텔레그램 + 라인 (설정된 것 모두)
+      "telegram" 텔레그램만
+      "line"     라인만 (무료 200건을 아끼려는 경우)
+      "both"     둘 다
+    """
     mac = mac_notify(title, body, subtitle)
     if not phone:
         return mac
+    mode = (via or "").strip().lower()
     plain = (title + "\n" + body) if title else body
-    tg = telegram(f"*{title}*\n{body}" if title else body)
-    # 라인은 서식이 없다. 평문으로 보낸다.
-    ln = line(plain)
+    tg = ln = False
+    if mode in ("", "both", "telegram"):
+        tg = telegram(f"*{title}*\n{body}" if title else body)
+    if mode in ("", "both", "line"):
+        # 라인은 서식이 없다. 평문으로 보낸다.
+        ln = line(plain)
     return mac or tg or ln
 
 
