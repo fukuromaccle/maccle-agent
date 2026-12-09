@@ -83,6 +83,12 @@ def _safe_path(raw: str) -> tuple[Path | None, str]:
     return None, "거부: %s 아래 경로만 다룬다" % (" 또는 ".join(str(r) for r in ALLOW_ROOTS))
 
 
+# gemini-nano-banana-3 공식 가격표(2026-12-09 확인): 이미지 출력은 토큰 과금이다.
+# CLI 의 --output-format json 에는 usage 가 오지 않아, 해상도로 토큰을 정한다.
+IMG_OUT_TOKENS = {1120: "1K", 1680: "2K", 3780: "4K", 11340: "8K"}
+IMG_TOKENS_BY_SIZE = {"1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340}
+
+
 def _log_usage(model: str, usage: dict, action: str):
     """gemini-api 가 돌려준 usage 를 token_usage.jsonl 에 남긴다.
 
@@ -140,6 +146,15 @@ def _split_flags(args):
             flags["in"] = a.split("=", 1)[1]
             i += 1
             continue
+        elif a in ("--size", "--image-size"):
+            if i + 1 < len(args):
+                flags["image_size"] = args[i + 1]
+                i += 2
+                continue
+        elif a.startswith("--image-size="):
+            flags["image_size"] = a.split("=", 1)[1]
+            i += 1
+            continue
         elif a in ("--aspect", "--aspect-ratio"):
             if i + 1 < len(args):
                 flags["aspect"] = args[i + 1]
@@ -173,6 +188,11 @@ def image(prompt: str, flags: dict) -> str:
         if not sp:
             return err
         argv += ["-i", str(sp)]
+    if flags.get("image_size"):
+        sz = flags["image_size"].upper()
+        if sz not in IMG_TOKENS_BY_SIZE:
+            return "image-size 는 1K·2K·4K·8K 중 하나여야 한다"
+        argv += ["--image-size", sz]
     if flags.get("aspect"):
         ar = flags["aspect"]
         if not re.fullmatch(r"\d{1,2}:\d{1,2}", ar):
@@ -191,8 +211,13 @@ def image(prompt: str, flags: dict) -> str:
     except Exception:
         j = {}
     if isinstance(j, dict):
-        _log_usage(j.get("model") or "gemini-nano-banana-3",
-                   j.get("usage") or {}, "image")
+        _u = dict(j.get("usage") or {})
+        if not _u:
+            # CLI json 에 usage 가 없다 → 해상도로 출력 토큰을 정한다.
+            size = (flags.get("image_size") or "1K").upper()
+            tok = IMG_TOKENS_BY_SIZE.get(size, 1120)
+            _u = {"output_tokens": tok}
+        _log_usage(j.get("model") or "gemini-nano-banana-3", _u, "image")
         for key in ("files", "outputs", "paths"):
             v = j.get(key)
             if isinstance(v, list) and v:

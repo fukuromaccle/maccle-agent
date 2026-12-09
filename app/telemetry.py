@@ -36,6 +36,11 @@ PRICE = {
     "gemini-3.1-pro-preview-customtools": {"in": 2.00, "cached": 0.50, "out": 12.00},
     "gemini-4-neon": {"in": 3.00, "cached": 0.75, "out": 15.00},
     "gemini-4-carbon": {"in": 4.00, "cached": 1.00, "out": 20.00},
+    # 이미지 모델 (2026-12-09 공식 가격표 확인: 입력 $1.50 / 이미지 출력 $30.00 per 1M)
+    # 1K=1,120토큰($0.0336) · 2K=1,680($0.0504) · 4K=3,780($0.113) · 8K=11,340($0.3402)
+    "gemini-nano-banana-3": {"in": 1.50, "cached": 1.50, "out": 30.00},
+    "gemini-nano-banana-2.1": {"in": 1.50, "cached": 1.50, "out": 30.00},
+    "gemini-3.1-flash-image": {"in": 1.50, "cached": 1.50, "out": 30.00},
     # 무료(로컬·gemma)
     "gemma-4-31b-it": {"in": 0.0, "cached": 0.0, "out": 0.0},
     "gemma-4-26b-a4b-it": {"in": 0.0, "cached": 0.0, "out": 0.0},
