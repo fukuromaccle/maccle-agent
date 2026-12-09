@@ -1134,6 +1134,15 @@ def act(page, els, name, args):
 
     if name == "click":
         e = el_at(args["index"])
+        # ★ 선택 상자는 클릭으로 안 열린다(2026-12-09). 목록은 이미 다 보이니
+        #   클릭 대신 select_option 을 쓰게 돌려보낸다. 이걸 몰라서 사람을 두 번 불렀다.
+        if e.get("tag") == "select":
+            _opts = e.get("opts") or []
+            raise ValueError(
+                "%d번은 선택 상자다. 클릭하지 말고 select_option(index=%d, option=\"항목 글자\") 를 써라. "
+                "지금 선택: %s / 항목: %s"
+                % (args["index"], args["index"], e.get("selected") or "없음",
+                   " / ".join(_opts[:15])))
         stealth.human_click(page, e["x"] + e["w"] / 2, e["y"] + e["h"] / 2)
         page.wait_for_timeout(1600)
         return f"{(e.get('text') or '')[:40]} 눌렀다"
