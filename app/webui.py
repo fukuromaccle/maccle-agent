@@ -5928,7 +5928,7 @@ function loadSettings(){
       '<details class="card kcard" id="sec-card"><summary class="ksum">'+
         '<span class="card-t">접속 잠금</span><span class="tag">보기</span></summary>'+
         '<div class="card-m" id="sec-body">확인 중…</div>'+
-      '</details>'+
+      '</details>';
 
     renderUpdate(d.update||null);   // 화면을 그린 뒤에 불러야 카드가 있다
     loadSkills();
