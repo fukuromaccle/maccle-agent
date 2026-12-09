@@ -5236,19 +5236,20 @@ function loadSettings(){
 
     pageview.innerHTML=
       '<h2 class="page-h">설정</h2>'+
-      '<p class="page-sub">맥클이 쓰는 키와 로그인, 대화 기록을 관리합니다.</p>'+
+      '<p class="page-sub">맥클이 무엇으로 생각하고, 어디로 알려 주고, 무엇을 기억하는지 정합니다.</p>'+
 
       // ── 한눈에 ──
-      setSec('한눈에','지금 상태와 연결')+
+      setSec('지금 상태','연결과 사용량')+
       // 토큰 사용량: 숫자가 여섯 줄이라 늘 펼쳐 두면 화면을 다 먹는다. 접어 둔다.
       '<details class="card kcard" id="tok-card"><summary class="ksum">'+
-        '<span class="card-t">토큰 사용량</span>'+
+        '<span class="card-t">AI 사용량</span>'+
         '<span class="svc-count" id="tok-count">확인 중…</span></summary>'+
-        '<div class="card-m">오늘과 최근 7일. 로컬 모델은 무료로 셉니다.</div>'+
+        '<div class="card-m">오늘과 최근 7일에 AI 를 얼마나 썼는지입니다. '+
+          '이 맥에서 도는 모델은 돈이 안 들고, Gemini API 로 나간 만큼만 요금이 붙습니다.</div>'+
         '<div id="tok-body"><div class="empty" style="padding:14px 0">불러오는 중…</div></div>'+
       '</details>'+
       '<details class="card kcard" id="svc-card"><summary class="ksum">'+
-        '<span class="card-t">연결된 서비스</span>'+
+        '<span class="card-t">연결 상태</span>'+
         '<span class="svc-count" id="svc-count">확인 중…</span></summary>'+
         '<div class="svc-grid" id="svc-grid"></div>'+
         '<div id="svc-meta" class="svc-meta"></div>'+
@@ -5259,7 +5260,7 @@ function loadSettings(){
       '</details>'+
 
       // ── 꾸미기: 카드 셋을 하나로 합쳐 세 줄로 ──
-      setSec('꾸미기','테마와 화면')+
+      setSec('화면','테마·밝기·탭 위치')+
       '<div class="card" id="look-card">'+
         '<div class="setrow">'+
           '<div class="setrow-l">테마</div>'+
@@ -5391,8 +5392,22 @@ function loadSettings(){
         '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="lineTest()">연결 확인</button>'+
       '</details>'+
 
+      // ── 대화와 요령 ──
+      setSec('대화와 요령','기록·맥클이 배운 것')+
+      '<div class="card">'+
+        '<div class="card-h"><div class="card-t">대화 기록</div></div>'+
+        '<div class="card-m">'+d.msgCount+'개 메시지가 저장돼 있어요. 지워도 기억은 남고, 지운 대화는 사본으로 남겨 둡니다.</div>'+
+        '<div class="btn-row"><button class="btn danger" onclick="clearChat()">대화 기록 지우기</button></div>'+
+      '</div>'+
+      '<details class="card kcard"><summary class="ksum">'+
+        '<span class="card-t">맥클이 배운 요령</span><span class="tag">보기</span></summary>'+
+        '<div class="card-m">사이트마다 요령을 적어 두면 맥클이 그 일을 할 때 꺼내 봅니다. '+
+          '예: “애니시아는 삭제 확인창이 뜬다”.</div>'+
+        '<div id="skills-box"><div class="card-m dim">불러오는 중…</div></div>'+
+        '<button class="btn ghost addbtn" style="margin-top:10px" onclick="skillForm()">+ 요령 추가</button>'+
+      '</details>';
       // ── 관리 ──
-      setSec('관리','업데이트·기록·게스트')+
+      setSec('맥클 관리','업데이트·게스트·맥클이 보는 화면')+
       '<div class="card" id="upd-card">'+
         '<div class="card-h"><div class="card-t">맥클 업데이트</div>'+
           '<span class="tag" id="upd-tag">확인 중…</span></div>'+
@@ -5405,37 +5420,28 @@ function loadSettings(){
       '<details class="card kcard" id="guest-card"><summary class="ksum">'+
         '<span class="card-t">게스트 체험</span>'+
         '<span class="tag" id="guest-funnel-tag">확인 중…</span></summary>'+
-        '<div class="card-m">외부 사람이 잠깐 써 볼 링크를 만듭니다. 별도 폴더·별도 크롬으로 돌아서 내 데이터·로그인에는 손대지 못해요.</div>'+
+        '<div class="card-m">다른 사람이 잠깐 써 볼 링크를 만듭니다. 별도 폴더·별도 크롬으로 돌아서 '+
+          '내 대화·기억·로그인에는 손대지 못해요.</div>'+
         '<div id="guest-body"><div class="card-m dim">불러오는 중…</div></div>'+
       '</details>'+
-      '<details class="card kcard" id="sec-card"><summary class="ksum">'+
-        '<span class="card-t">접속 보안</span><span class="tag">보기</span></summary>'+
-        '<div class="card-m" id="sec-body">확인 중…</div>'+
-      '</details>'+
-      '<details class="card kcard"><summary class="ksum">'+
-        '<span class="card-t">자주 쓰는 절차</span><span class="tag">보기</span></summary>'+
-        '<div class="card-m">사이트마다 요령을 적어 두면 맥클이 그 일을 할 때 참고합니다.</div>'+
-        '<div id="skills-box"><div class="card-m dim">불러오는 중…</div></div>'+
-        '<button class="btn ghost addbtn" style="margin-top:10px" onclick="skillForm()">+ 절차 추가</button>'+
-      '</details>'+
       '<details class="card kcard" id="shot-card"><summary class="ksum">'+
-        '<span class="card-t">맥클 화면</span><span class="tag">보기</span></summary>'+
-        '<div class="card-m">에이전트가 조작하는 크롬 탭만 보입니다. 직접 연 탭은 건드리지 않아요.</div>'+
+        '<span class="card-t">맥클이 보는 화면</span><span class="tag">보기</span></summary>'+
+        '<div class="card-m">맥클이 일할 때 쓰는 크롬 탭입니다. 직접 열어 둔 탭은 건드리지 않아요.</div>'+
         '<img id="shot-img" alt="맥클 화면 미리보기" src="/shot.png?t='+Date.now()+'" class="shot" style="margin:12px 0 16px">'+
       '</details>'+
 
-      // ── 연결과 보안 ──
-      setSec('연결과 보안','로그인·기록')+
+      // ── 로그인과 보안 ──
+      setSec('로그인과 보안','저장된 비밀번호·접속 잠금')+
       '<details class="card kcard"><summary class="ksum">'+
         '<span class="card-t">저장된 로그인</span><span class="svc-count">'+d.logins.length+'개</span></summary>'+
-        '<div class="card-m">macOS 키체인에 있는 것만 보입니다. 비밀번호는 표시되지 않아요.</div>'+
+        '<div class="card-m">맥클이 대신 로그인할 때 쓰는 계정입니다. 맥의 키체인에만 있고 비밀번호는 화면에도 채팅에도 안 보여요.</div>'+
         logins+
       '</details>'+
-      '<div class="card">'+
-        '<div class="card-h"><div class="card-t">대화 기록</div></div>'+
-        '<div class="card-m">'+d.msgCount+'개 메시지가 저장돼 있어요. 지워도 기억은 남고, 지운 대화는 사본으로 남겨 둡니다.</div>'+
-        '<div class="btn-row"><button class="btn danger" onclick="clearChat()">대화 기록 지우기</button></div>'+
-      '</div>';
+      '<details class="card kcard" id="sec-card"><summary class="ksum">'+
+        '<span class="card-t">접속 잠금</span><span class="tag">보기</span></summary>'+
+        '<div class="card-m" id="sec-body">확인 중…</div>'+
+      '</details>'+
+
     renderUpdate(d.update||null);   // 화면을 그린 뒤에 불러야 카드가 있다
     loadSkills();
     loadSecurity();
