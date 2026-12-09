@@ -931,6 +931,11 @@ def gemini_call(model, contents, sys_prompt=SYSTEM, tools=None,
     key = gemini_key()
     if not key:
         raise RuntimeError("Gemini API 키가 없습니다. 웹 콘솔 /key 에서 등록하세요.")
+    # ★ 모델 이름 형식 가드(2026-12-09 사고). 도구 코드가 run() 의 model 변수를 덮어써
+    #   'Model X' 가 모델 이름 자리에 들어갔고, Gemini 가 400 unexpected model name format 으로 죽었다.
+    #   원인을 바로 알 수 있게 여기서 먼저 잡는다.
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.\-]*", str(model or "")):
+        raise RuntimeError("모델 이름이 이상합니다: %r (도구 코드가 model 변수를 덮어썼는지 확인)" % (model,))
     gen = {"temperature": 0.15, "maxOutputTokens": 2048}
     # 내부 추론(thoughts)이 출력의 61%를 차지한다(2026-12-08 실측).
     # 모델별 상한을 건다. 단 상한값은 모델마다 다르게 받는다:
@@ -2178,12 +2183,14 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                         if not m:
                             continue
                         vin = m.group(1).upper()
-                        model = _re.sub(r"\s*-?\s*VIN[:\s]*[A-HJ-NPR-Z0-9]{17}.*$", "", t, flags=_re.I).strip()
+                        # ★ 변수명 주의: run() 안의 model(모델 이름)을 덮어쓰면 다음 gemini_call 이 400 으로 죽는다
+                        #   (2026-12-09 사고: 'Model X' 가 모델 이름 자리에 들어가 unexpected model name format).
+                        car_model = _re.sub(r"\s*-?\s*VIN[:\s]*[A-HJ-NPR-Z0-9]{17}.*$", "", t, flags=_re.I).strip()
                         span = ""
                         mm = _re.search(r"\(([^)]*)\)", t)
                         if mm:
                             span = mm.group(1).strip()
-                        rows.append((model or "?", vin, span))
+                        rows.append((car_model or "?", vin, span))
                     if not rows:
                         obs = "목록은 찾았는데 VIN 형식 항목이 없었다. 화면 항목: " + " / ".join(got.get("opts") or [])[:400]
                         history.append("vin_check -> VIN 0건")
@@ -2205,7 +2212,8 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     cy = [v for v in vins_now if v not in prev]
                     try:
                         vf.parent.mkdir(parents=True, exist_ok=True)
-                        vf.write_text("\n".join(vins_now) + "\n")
+                        _uniq_save = list(dict.fromkeys(vins_now))
+                        vf.write_text("\n".join(_uniq_save) + "\n")
                         saved = str(vf)
                     except Exception as e:
                         saved = "저장 실패: %s" % e
@@ -2214,8 +2222,8 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     lines.append("페이지에서 읽은 차량 목록 (항목 %d개 / VIN %d개%s):"
                                  % (len(rows), _uniq,
                                     ", 같은 VIN 이 기간만 다르게 두 번" if len(rows) > _uniq else ""))
-                    for model, vin, span in rows:
-                        lines.append("- %s | VIN: %s%s" % (model, vin, (" | " + span) if span else ""))
+                    for car_model, vin, span in rows:
+                        lines.append("- %s | VIN: %s%s" % (car_model, vin, (" | " + span) if span else ""))
                     if prev:
                         lines.append("")
                         lines.append("지난 회차(%d대)와 비교:" % len(prev))
