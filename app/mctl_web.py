@@ -52,7 +52,7 @@ def _strip_html(html: str) -> tuple[str, str]:
     return title, "\n".join(out)
 
 
-def fetch(url: str, timeout: int = 15) -> dict:
+def fetch(url: str, timeout: int = 15, max_text: int = MAX_TEXT) -> dict:
     """공개 페이지를 가져와 본문 글자만 돌려준다.
 
     반환: {"ok": bool, "need_browser": bool, "reason": str, "title": str, "text": str, "url": str}
@@ -89,7 +89,7 @@ def fetch(url: str, timeout: int = 15) -> dict:
     ctype = (r.headers.get("content-type") or "").lower()
     if "json" in ctype:
         return {"ok": True, "need_browser": False, "reason": "",
-                "title": "", "text": r.text[:MAX_TEXT], "url": str(r.url)}
+                "title": "", "text": r.text[:max_text], "url": str(r.url)}
     if "html" not in ctype and "text" not in ctype:
         return {"ok": False, "need_browser": True,
                 "reason": "HTML 이 아니다(%s) — 크롬으로 열어야 한다" % (ctype or "?"),
@@ -112,7 +112,95 @@ def fetch(url: str, timeout: int = 15) -> dict:
                 "reason": "본문 글자가 %d자뿐 — JS 렌더 페이지로 보인다" % len(text),
                 "title": title, "url": str(r.url)}
     return {"ok": True, "need_browser": False, "reason": "",
-            "title": title, "text": text[:MAX_TEXT], "url": str(r.url)}
+            "title": title, "text": text[:max_text], "url": str(r.url)}
+
+
+def fetch_via_browser(url: str, timeout: int = 60, max_text: int = MAX_TEXT) -> dict:
+    """크롬(CDP)의 세션으로 요청한다. httpx 가 202/403 으로 막는 사이트용.
+
+    sfport.com 은 curl·httpx 에 202 + 0바이트를 주지만 브라우저 컨텍스트로는
+    정상 200 을 준다(2026-12-09 실측). PDF 바이트를 받아 텍스트만 돌려준다.
+    """
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        return {"ok": False, "need_browser": True,
+                "reason": "주소는 http(s)로 시작해야 한다", "url": url}
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as e:
+        return {"ok": False, "need_browser": True,
+                "reason": "playwright 없음: %s" % e, "url": url}
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.connect_over_cdp("http://127.0.0.1:9333")
+            ctx = b.contexts[0]
+            r = ctx.request.get(url, timeout=timeout * 1000)
+            status = r.status
+            body = r.body()
+            ctype = (r.headers.get("content-type") or "").lower()
+    except Exception as e:
+        return {"ok": False, "need_browser": True,
+                "reason": "브라우저 요청 실패(%s: %s)" % (type(e).__name__, str(e)[:100]),
+                "url": url}
+    if status >= 400 or not body:
+        return {"ok": False, "need_browser": True,
+                "reason": "HTTP %d · %d bytes — 크롬 화면으로 봐야 한다" % (status, len(body)),
+                "url": url}
+
+    if "pdf" in ctype or body[:4] == b"%PDF":
+        txt = _pdf_text(body)
+        if not txt:
+            return {"ok": False, "need_browser": True,
+                    "reason": "PDF 인데 글자를 뽑지 못했다(스캔본일 수 있다)", "url": url}
+        return {"ok": True, "need_browser": False, "reason": "",
+                "title": "(PDF)", "text": txt[:max_text], "url": url}
+
+    html = body.decode("utf-8", "replace")
+    title, text = _strip_html(html)
+    if len(text) < 80:
+        return {"ok": False, "need_browser": True,
+                "reason": "본문 글자가 %d자뿐" % len(text), "title": title, "url": url}
+    return {"ok": True, "need_browser": False, "reason": "",
+            "title": title, "text": text[:max_text], "url": url}
+
+
+def _pdf_text(data: bytes) -> str:
+    """PDF 바이트에서 글자만 뽑는다. 라이브러리가 없으면 빈 문자열."""
+    try:
+        import io
+        try:
+            import pdfplumber
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
+                out = []
+                for pg in pdf.pages[:20]:
+                    out.append(pg.extract_text() or "")
+                return "\n".join(x for x in out if x).strip()
+        except ImportError:
+            pass
+        try:
+            import pypdf
+            rd = pypdf.PdfReader(io.BytesIO(data))
+            out = [(pg.extract_text() or "") for pg in rd.pages[:20]]
+            return "\n".join(x for x in out if x).strip()
+        except ImportError:
+            pass
+        # 마지막 수단: 압축 스트림을 풀어 괄호 글자만 건진다(정확도 낮음)
+        import re as _re, zlib
+        chunks = []
+        for m in _re.finditer(rb"stream\r?\n(.*?)endstream", data, _re.S):
+            raw = m.group(1)
+            try:
+                raw = zlib.decompress(raw)
+            except Exception:
+                pass
+            for t in _re.findall(rb"\((?:[^()\\]|\\.)*\)", raw):
+                try:
+                    chunks.append(t[1:-1].decode("latin-1"))
+                except Exception:
+                    pass
+        return " ".join(chunks)[:6000]
+    except Exception:
+        return ""
 
 
 def as_text(url: str) -> str:

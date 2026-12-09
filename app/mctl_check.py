@@ -24,12 +24,26 @@ import mctl_web
 
 STATE = Path.home() / "agent" / "state"
 
-# target -> {"url":..., "pick": 정규식(없으면 본문 전체), "label": 설명}
+# target -> {"urls": [..], "pick": 정규식, "label": 설명}
+# urls 가 여럿이면 **모두** 가져와 합쳐서 해시를 만든다. 한쪽만 변동 없어도
+# 다른 쪽이 바뀌면 CHANGED 다. (2026-12-09: 처음엔 VesselFinder 한 곳만 봐서
+# SF Port 변동을 놓칠 수 있었다.)
 TARGETS = {
-    "vesselfinder_sf": {
-        "url": "https://www.vesselfinder.com/ports/USSFO001",
+    "sf_vehicle": {
+        "urls": [
+            "https://www.vesselfinder.com/ports/USSFO001",
+            "https://www.sfport.com/sites/default/files/2026-11/11-25-2026_sf_vessel_schedule.pdf",
+        ],
+        "browser_urls": [
+            "https://www.sfport.com/sites/default/files/2026-11/11-25-2026_sf_vessel_schedule.pdf",
+        ],
         "pick": None,
-        "label": "SF 항구 예상 선박(VesselFinder)",
+        "label": "SF 항구 vehicle carrier (VesselFinder + SF Port 스케줄 PDF)",
+    },
+    "vesselfinder_sf": {
+        "urls": ["https://www.vesselfinder.com/ports/USSFO001"],
+        "pick": None,
+        "label": "SF 항구 예상 선박(VesselFinder 단독)",
     },
 }
 
@@ -43,6 +57,8 @@ BROWSER_ONLY = {
 }
 
 MAX_DIFF = 1200
+# 해시를 만드는 글자는 넉넉히 본다. 잘린 앞부분만 해시하면 뒤쪽 변경을 놓친다.
+CHECK_MAX = 12000
 
 
 def _state_file(target: str) -> Path:
@@ -74,14 +90,30 @@ def check(target: str, precheck: bool = False) -> str:
         return ("모르는 대상: %s\n쓸 수 있는 것: %s / 브라우저 유지: %s"
                 % (target, ", ".join(sorted(TARGETS)), ", ".join(sorted(BROWSER_ONLY))))
 
-    d = mctl_web.fetch(spec["url"])
-    if d.get("need_browser"):
+    urls = spec.get("urls") or ([spec["url"]] if spec.get("url") else [])
+    browser_urls = set(spec.get("browser_urls") or [])
+    got, why = [], []
+    for u in urls:
+        if u in browser_urls:
+            d = mctl_web.fetch_via_browser(u, max_text=CHECK_MAX)
+        else:
+            d = mctl_web.fetch(u, max_text=CHECK_MAX)
+            # httpx 가 막으면 크롬 세션으로 한 번 더 시도한다.
+            if d.get("need_browser"):
+                d2 = mctl_web.fetch_via_browser(u, max_text=CHECK_MAX)
+                if d2.get("ok"):
+                    d = d2
+        if d.get("ok"):
+            got.append("\n== %s ==\n%s" % (u, d.get("text") or ""))
+        else:
+            why.append("%s: %s" % (u, d.get("reason", "")))
+    if not got:
         return ("BROWSER_NEEDED: %s — %s\n이번에는 0토큰 확인을 못 했다. 크롬으로 확인해라."
-                % (target, d.get("reason", "")))
-    if not d.get("ok"):
-        return "확인 실패: %s — %s" % (target, d.get("reason", ""))
-
-    text = d.get("text") or ""
+                % (target, " / ".join(why)))
+    text = "\n".join(got)
+    if why:
+        # 일부만 읽었으면 그 사실을 남긴다. 해시는 읽은 것만으로 만든다.
+        text = "[일부 소스는 못 읽었다: %s]\n%s" % (" / ".join(why), text)
     pick = spec.get("pick")
     if pick:
         m = re.search(pick, text, re.S)
@@ -98,8 +130,8 @@ def check(target: str, precheck: bool = False) -> str:
         prev = {}
 
     if not precheck:
-        return ("%s\n주소: %s\n해시: %s\n\n%s"
-                % (spec.get("label", target), spec["url"], h, text[:2000]))
+        return ("%s\n해시: %s\n\n%s"
+                % (spec.get("label", target), h, text[:2000]))
 
     if prev.get("hash") == h:
         return ("SKIP: %s 변동 없음 (해시 %s, 지난 확인 %s)"

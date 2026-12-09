@@ -83,6 +83,41 @@ def _safe_path(raw: str) -> tuple[Path | None, str]:
     return None, "거부: %s 아래 경로만 다룬다" % (" 또는 ".join(str(r) for r in ALLOW_ROOTS))
 
 
+def _log_usage(model: str, usage: dict, action: str):
+    """gemini-api 가 돌려준 usage 를 token_usage.jsonl 에 남긴다.
+
+    mctl 은 agent.gemini_call() 을 거치지 않으므로, 여기서 직접 남기지 않으면
+    이미지 생성·PDF 분석에 쓴 유료 비용이 설정 탭 토큰 카드에서 빠진다.
+    실패해도 본 작업은 막지 않는다(telemetry 와 같은 원칙).
+    """
+    try:
+        import sys as _sys
+        app = str(Path(__file__).resolve().parent)
+        if app not in _sys.path:
+            _sys.path.insert(0, app)
+        import telemetry
+        prompt = usage.get("prompt_tokens")
+        out = usage.get("output_tokens")
+        thoughts = usage.get("thoughts_tokens")
+        rec = {
+            "ts": __import__("time").time(),
+            "is_local": False,
+            "model": model,
+            "caller": "mctl",
+            "job_id": None,
+            "step": None,
+            "prompt": prompt,
+            "cached": None,
+            "out": out,
+            "thoughts": thoughts,
+            "cost_usd": telemetry._price(model, prompt, None, out, thoughts),
+            "via": "gemini-api:" + (action or ""),
+        }
+        telemetry._append(rec)
+    except Exception:
+        pass
+
+
 def _scrub(s: str) -> str:
     """혹시 새어 나온 키 모양을 지운다."""
     s = re.sub(r"AIza[0-9A-Za-z_\-]{20,}", "<KEY>", s)
@@ -130,7 +165,8 @@ def image(prompt: str, flags: dict) -> str:
     import time
     stem = "mctl-%s" % time.strftime("%m%d-%H%M%S")
     target = OUT / (stem + ".png")
-    argv = ["image", prompt, "--out", str(target)]
+    argv = ["image", prompt, "--out", str(target),
+            "--output-format", "json"]
     src = flags.get("in")
     if src:
         sp, err = _safe_path(src)
@@ -148,10 +184,28 @@ def image(prompt: str, flags: dict) -> str:
     if code != 0:
         return "이미지 생성 실패(code %d): %s" % (code, (err or out).strip()[:600])
 
-    # CLI 가 'Wrote image to <path> (…, "image/jpeg", …)' 를 남긴다. 실제 경로를 집는다.
+    # json 출력이면 usage·파일 경로가 구조로 온다. 아니면 옛 방식으로 집는다.
     made = None
+    try:
+        j = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+    except Exception:
+        j = {}
+    if isinstance(j, dict):
+        _log_usage(j.get("model") or "gemini-nano-banana-3",
+                   j.get("usage") or {}, "image")
+        for key in ("files", "outputs", "paths"):
+            v = j.get(key)
+            if isinstance(v, list) and v:
+                cand = Path(str(v[0]))
+                if cand.exists():
+                    made = cand
+                    break
+        if not made and j.get("path"):
+            cand = Path(str(j["path"]))
+            if cand.exists():
+                made = cand
     m = re.search(r"Wrote image to (\S+)", out)
-    if m:
+    if not made and m:
         made = Path(m.group(1))
     if not made or not made.exists():
         cands = sorted(OUT.glob(stem + "*"))
@@ -172,11 +226,20 @@ def analyze(path: str, question: str) -> str:
     if not p:
         return err
     q = (question or "").strip() or "이 파일의 핵심 내용을 한국어로 간단히 정리해라."
-    code, out, errr = _run(["analyze", "-i", str(p), q], timeout=240)
+    code, out, errr = _run(["analyze", "-i", str(p), q,
+                            "--output-format", "json"], timeout=240)
     out, errr = _scrub(out), _scrub(errr)
     if code != 0:
         return "분석 실패(code %d): %s" % (code, (errr or out).strip()[:600])
     text = out.strip()
+    try:
+        j = json.loads(text)
+        if isinstance(j, dict):
+            _log_usage(j.get("model") or "gemini-4-neon", j.get("usage") or {}, "analyze")
+            if j.get("text"):
+                text = j["text"]
+    except Exception:
+        pass
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + "\n… (잘림)"
     return "파일 분석 결과 (%s):\n%s" % (p.name, text)
