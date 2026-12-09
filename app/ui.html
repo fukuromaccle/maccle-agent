@@ -5024,6 +5024,11 @@ function applyLocalModel(){
      toast(pick+' 로 바꿨어요');
    }).catch(()=>toast('바꾸지 못했어요'));
 }
+function telegramTest(){
+  fetch('/api/telegram_test',{method:'POST'}).then(r=>r.json()).then(j=>{
+    toast(j.ok?'텔레그램으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
+  }).catch(()=>toast('확인하지 못했어요'));
+}
 function lineTest(){
   fetch('/api/line_test',{method:'POST'}).then(r=>r.json()).then(j=>{
     toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
@@ -5340,6 +5345,24 @@ function loadSettings(){
               '<input type="password" name="key" placeholder="AIza...">'+
               '<button class="btn primary">키 저장</button>'+
             '</form></details>')+
+      '<details class="card kcard" id="tg-card"><summary class="ksum">'+
+        '<span class="card-t">텔레그램</span>'+
+        '<span class="tag '+((d.telegram&&d.telegram.ready)?'on':'off')+'">'+((d.telegram&&d.telegram.ready)?'연결됨':'없음')+'</span></summary>'+
+        '<div class="card-m">폰 텔레그램으로 맥클에게 일을 시키고 답을 받습니다. '+
+          'BotFather 에서 봇을 만들면 받는 <b>봇 토큰</b>이 나옵니다. '+
+          '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
+        '<form method="post" action="/telegram_key" class="field">'+
+          '<input type="password" name="token" placeholder="봇 토큰 (123456:ABC-DEF...)">'+
+          '<input type="text" name="chat_id" placeholder="받는 사람 chat id (선택)">'+
+          '<button class="btn primary">저장</button>'+
+        '</form>'+
+        '<div class="card-m dim" id="tg-state">'+
+          ((d.telegram&&d.telegram.ready)?'폰과 연결됐어요.'
+            :(d.telegram&&d.telegram.token)?'토큰은 있는데 받는 사람이 아직 없어요. 봇에게 <b>/start 접속코드</b> 를 보내거나 위에 chat id 를 넣어 주세요.'
+            :'아직 설정 전이에요.')+
+        '</div>'+
+        '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="telegramTest()">연결 확인</button>'+
+      '</details>'+
       '<details class="card kcard" id="line-card"><summary class="ksum">'+
         '<span class="card-t">라인 알림</span>'+
         '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></summary>'+

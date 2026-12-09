@@ -5511,6 +5511,11 @@ function applyLocalModel(){
      toast(pick+' 로 바꿨어요');
    }).catch(()=>toast('바꾸지 못했어요'));
 }
+function telegramTest(){
+  fetch('/api/telegram_test',{method:'POST'}).then(r=>r.json()).then(j=>{
+    toast(j.ok?'텔레그램으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
+  }).catch(()=>toast('확인하지 못했어요'));
+}
 function lineTest(){
   fetch('/api/line_test',{method:'POST'}).then(r=>r.json()).then(j=>{
     toast(j.ok?'라인으로 보냈어요. 폰을 확인해 보세요':'보내지 못했어요 · '+(j.reason||''));
@@ -5827,6 +5832,24 @@ function loadSettings(){
               '<input type="password" name="key" placeholder="AIza...">'+
               '<button class="btn primary">키 저장</button>'+
             '</form></details>')+
+      '<details class="card kcard" id="tg-card"><summary class="ksum">'+
+        '<span class="card-t">텔레그램</span>'+
+        '<span class="tag '+((d.telegram&&d.telegram.ready)?'on':'off')+'">'+((d.telegram&&d.telegram.ready)?'연결됨':'없음')+'</span></summary>'+
+        '<div class="card-m">폰 텔레그램으로 맥클에게 일을 시키고 답을 받습니다. '+
+          'BotFather 에서 봇을 만들면 받는 <b>봇 토큰</b>이 나옵니다. '+
+          '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
+        '<form method="post" action="/telegram_key" class="field">'+
+          '<input type="password" name="token" placeholder="봇 토큰 (123456:ABC-DEF...)">'+
+          '<input type="text" name="chat_id" placeholder="받는 사람 chat id (선택)">'+
+          '<button class="btn primary">저장</button>'+
+        '</form>'+
+        '<div class="card-m dim" id="tg-state">'+
+          ((d.telegram&&d.telegram.ready)?'폰과 연결됐어요.'
+            :(d.telegram&&d.telegram.token)?'토큰은 있는데 받는 사람이 아직 없어요. 봇에게 <b>/start 접속코드</b> 를 보내거나 위에 chat id 를 넣어 주세요.'
+            :'아직 설정 전이에요.')+
+        '</div>'+
+        '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="telegramTest()">연결 확인</button>'+
+      '</details>'+
       '<details class="card kcard" id="line-card"><summary class="ksum">'+
         '<span class="card-t">라인 알림</span>'+
         '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></summary>'+
@@ -7668,9 +7691,16 @@ def api_settings():
         _lu = bool(_nf.line_user_id())
     except Exception:
         _lt = _lu = False
+    try:
+        import notify as _nf2
+        _tt = bool(_nf2.tg_token())
+        _tc = bool(_nf2.tg_chat_id())
+    except Exception:
+        _tt = _tc = False
     return {"keyOk": has_key(), "msgCount": _msg_count(),
             "logins": logins,
             "line": {"token": _lt, "user": _lu, "ready": _lt and _lu},
+            "telegram": {"token": _tt, "chat": _tc, "ready": _tt and _tc},
             "update": _update_state()}
 
 
@@ -8743,6 +8773,53 @@ def line_key_save(token: str = Form(""), secret: str = Form("")):
         p2.write_text(secret.strip())
         p2.chmod(0o600)
     return RedirectResponse("/", status_code=303)
+
+
+@app.post("/telegram_key")
+def telegram_key_save(token: str = Form(""), chat_id: str = Form("")):
+    """텔레그램 봇 토큰·받는 사람(chat id)을 맥 안에 저장한다.
+
+    채팅·로그에 값을 남기지 않는다. 받는 사람은 봇에게 말을 걸면
+    /start <접속코드> 로 자동 등록되는 것이 정석이고, 여기서는 직접
+    chat id 를 넣고 싶을 때만 쓴다.
+    """
+    SECRETS.mkdir(parents=True, exist_ok=True)
+    if token.strip():
+        p = SECRETS / "telegram.key"
+        p.write_text(token.strip())
+        p.chmod(0o600)
+    if chat_id.strip():
+        cid = chat_id.strip()
+        try:
+            cid = int(cid)
+        except Exception:
+            pass
+        (STATE / "telegram_chat.json").write_text(json.dumps({"chat_id": cid}))
+        # 다리(bridge)도 같은 대화를 보게 맞춘다.
+        try:
+            bp = STATE / "telegram_bridge.json"
+            d = json.loads(bp.read_text()) if bp.exists() else {}
+            d["chat_id"] = cid
+            bp.write_text(json.dumps(d))
+        except Exception:
+            pass
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/api/telegram_test")
+def api_telegram_test():
+    """텔레그램 설정이 실제로 동작하는지 확인한다(설정 화면의 '연결 확인')."""
+    try:
+        import notify as _nf
+        if not _nf.tg_token():
+            return JSONResponse({"ok": False, "reason": "봇 토큰이 없어요"})
+        if not _nf.tg_chat_id():
+            return JSONResponse({"ok": False, "reason": "받는 사람(chat id)이 없어요"})
+        ok = _nf.telegram("맥클 텔레그램 연결 확인 — 이 글이 보이면 설정이 끝났어요.")
+        return JSONResponse({"ok": bool(ok),
+                             "reason": "" if ok else "텔레그램이 보내기를 거부했어요"})
+    except Exception as e:
+        return JSONResponse({"ok": False, "reason": type(e).__name__})
 
 
 @app.post("/key")
