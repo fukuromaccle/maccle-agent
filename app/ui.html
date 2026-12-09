@@ -139,7 +139,7 @@ header{
 .bub{
   /* 피클 UI 를 참고해 폭을 넓히고 글자를 키웠다.
      좁은 말풍선은 긴 글에서 줄바꿈이 잦아 읽기 피로가 크다. */
-  max-width:min(92%,760px);padding:13px 17px;border-radius:18px;
+  max-width:min(92%,760px);min-width:0;padding:13px 17px;border-radius:18px;
   font-size:16.5px;line-height:1.72;letter-spacing:-.012em;
   white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;
   box-shadow:var(--shadow-sm);
@@ -1508,9 +1508,19 @@ html[data-tabpos="bottom"] body{padding-right:0}
 .tok-w{color:var(--ink-3);padding-right:0}
 .tok-head .tok-v{font-size:11.5px;font-weight:700;color:var(--ink-3)}
 .tok-cost .tok-v{font-weight:700}
-.mdtablewrap{overflow-x:auto;margin:8px 0;max-width:100%}
-.mdtable{border-collapse:collapse;font-size:13.5px;line-height:1.5;min-width:0}
-.mdtable th,.mdtable td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+/* 표는 말풍선 안에서 가로로 넘치지 않는다.
+   예전엔 overflow-x:auto 만 있어서, 칸 안의 긴 글이 줄바꿈되지 않고
+   표가 말풍선 밖으로 밀려 오른쪽 칸이 잘려 보였다(2026-12-09 신고). */
+.mdtablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;
+  margin:8px 0;max-width:100%;min-width:0}
+.mdtable{border-collapse:collapse;font-size:13.5px;line-height:1.5;min-width:0;width:100%;table-layout:auto}
+.mdtable th,.mdtable td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top;
+  word-break:break-word;overflow-wrap:anywhere;min-width:0}
+@media (max-width:520px){
+  /* 폰에서는 표 글자를 조금 줄여 한 화면에 더 들어오게 한다. */
+  .mdtable{font-size:12.5px}
+  .mdtable th,.mdtable td{padding:6px 8px}
+}
 .mdtable th{background:var(--surface-2);font-weight:700;color:var(--ink)}
 .mdtable td{color:var(--ink-2)}
 .mdtable tbody tr:nth-child(even) td{background:var(--surface-2)}
@@ -2058,7 +2068,10 @@ function inlineMd(x){
   return x
     .replace(/`([^`]+)`/g,'<code>$1</code>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
+    .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')
+    // 모델이 표 칸·문장에 <br> 을 섞어 쓴다. esc() 뒤라 &lt;br&gt; 로 들어오므로
+    // 여기서 되돌린다. 안 하면 태그가 글자로 보인다(2026-12-09 신고).
+    .replace(/&lt;br\s*\/?&gt;/gi,'<br>');
 }
 function fmt(t){
   let s=esc(t||'');
