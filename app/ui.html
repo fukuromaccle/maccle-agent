@@ -1511,15 +1511,22 @@ html[data-tabpos="bottom"] body{padding-right:0}
 /* 표는 말풍선 안에서 가로로 넘치지 않는다.
    예전엔 overflow-x:auto 만 있어서, 칸 안의 긴 글이 줄바꿈되지 않고
    표가 말풍선 밖으로 밀려 오른쪽 칸이 잘려 보였다(2026-12-09 신고). */
+/* 표는 말풍선 안에서 가로로 넘치지 않는다.
+   폭이 모자라면 칸을 짜부라뜨리지 않고(단어가 중간에 끊긴다) 표만 옆으로 민다.
+   칸마다 최소 폭을 주고, 표 전체는 내용만큼 넓어진 뒤 wrap 안에서 스크롤된다.
+   2026-12-09 신고: '표 우측 칸이 넘쳐서 잘 안 보인다'. */
 .mdtablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;
   margin:8px 0;max-width:100%;min-width:0}
-.mdtable{border-collapse:collapse;font-size:13.5px;line-height:1.5;min-width:0;width:100%;table-layout:auto}
+.mdtable{border-collapse:collapse;font-size:13.5px;line-height:1.5;
+  min-width:0;width:auto;max-width:none;table-layout:auto}
 .mdtable th,.mdtable td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top;
-  word-break:break-word;overflow-wrap:anywhere;min-width:0}
+  word-break:keep-all;overflow-wrap:break-word;min-width:6.5em}
+.mdtable th:first-child,.mdtable td:first-child{min-width:5em}
 @media (max-width:520px){
   /* 폰에서는 표 글자를 조금 줄여 한 화면에 더 들어오게 한다. */
   .mdtable{font-size:12.5px}
-  .mdtable th,.mdtable td{padding:6px 8px}
+  .mdtable th,.mdtable td{padding:6px 8px;min-width:5.5em}
+  .mdtable th:first-child,.mdtable td:first-child{min-width:4em}
 }
 .mdtable th{background:var(--surface-2);font-weight:700;color:var(--ink)}
 .mdtable td{color:var(--ink-2)}
