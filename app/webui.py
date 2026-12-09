@@ -5892,7 +5892,8 @@ function loadSettings(){
           '예: “애니시아는 삭제 확인창이 뜬다”.</div>'+
         '<div id="skills-box"><div class="card-m dim">불러오는 중…</div></div>'+
         '<button class="btn ghost addbtn" style="margin-top:10px" onclick="skillForm()">+ 요령 추가</button>'+
-      '</details>';
+      '</details>'+
+
       // ── 관리 ──
       setSec('맥클 관리','업데이트·게스트·맥클이 보는 화면')+
       '<div class="card" id="upd-card">'+
