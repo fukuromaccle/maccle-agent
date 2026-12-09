@@ -318,6 +318,16 @@ TOOLS = [{
          "parameters": {"type": "OBJECT", "properties": {
              "part": {"type": "STRING", "description": "top(기본) 또는 bottom"}},
              "required": []}},
+        {"name": "vin_check",
+         "description": "테슬라 'Select Vehicle' 목록을 **페이지에서 직접** 읽어 VIN 목록을 뽑고, "
+                        "지난 회차(~/.agent/state/cybertruck_vin.txt)와 비교해 새로 생긴 VIN·사라진 VIN 을 돌려준다. "
+                        "테슬라 VIN 등록 확인 작업에서는 이 도구 하나면 끝난다. "
+                        "mac_app 으로 파일을 직접 읽거나 쓰지 마라 — 이 도구가 읽기·비교·저장을 모두 한다. "
+                        "결과에 나온 차량 목록을 그대로 보고하면 된다(목록을 지어내지 마라).",
+         "parameters": {"type": "OBJECT", "properties": {
+             "refresh": {"type": "BOOLEAN",
+                         "description": "true 면 페이지를 한 번 다시 열어 새 목록을 받는다(기본 true)"}},
+             "required": []}},
         {"name": "select_option",
          "description": "선택 상자(<select>)의 항목을 고른다. 화면에 '[선택상자 · 지금 선택: ...] 항목: a / b / c' 로 "
                         "보이면 그 목록에서 고르는 것이다. 클릭으로 펼치려 하지 말고 이 도구를 쓴다. "
@@ -803,6 +813,7 @@ LOCAL_SYSTEM = """너는 맥클에서 일하는 개인 비서 '맥클'다. 사�
 규칙:
 - 누를 때는 목록의 번호를 쓴다(CSS 선택자 금지). 목록·표·글자는 read 로 읽는다.
 - 선택 상자는 클릭으로 열지 말고 select_option(번호, 항목 글자)로 고른다.
+- **테슬라 VIN 등록 확인 작업은 `vin_check` 도구 하나로 끝난다.** 페이지를 직접 읽고 지난 회차와 비교해 새 VIN·사라진 VIN·사이버트럭 유무까지 돌려준다. mac_app 으로 cybertruck_vin.txt 를 읽거나 쓰지 마라.
 - 이미 한 행동을 반복하지 않는다. 같은 화면이 반복되면 다른 길을 찾는다.
 - 번호 클릭이 반응 없으면 click_xy 로 좌표를 누른다. 같은 번호를 두 번 누르지 않는다.
 - 로그인 화면이면 login_with_saved(서비스) 를 먼저 시도한다. 없으면 need_login(서비스).
@@ -2130,6 +2141,102 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 history.append(name + ": " + str(args.get("place") or "")[:30])
                 push_tool_result(name, obs)
                 continue
+
+            if name == "vin_check":
+                try:
+                    import re as _re
+                    TESLA_URL = ("https://www.tesla.com/contactus?issue=dataPrivacyRequest"
+                                 "&issueSubcategory=obtainACopyOfMyData")
+                    if args.get("refresh", True) is not False:
+                        try:
+                            page.goto(TESLA_URL, wait_until="domcontentloaded", timeout=45000)
+                        except Exception:
+                            pass
+                        page.wait_for_timeout(2500)
+                    # 'Select Vehicle' select 를 찾아 option 을 읽는다(펼 필요 없음).
+                    got = page.evaluate("""() => {
+                        const sels = Array.from(document.querySelectorAll('select'));
+                        for (const s of sels) {
+                            const opts = Array.from(s.options || []);
+                            if (opts.some(o => /VIN/i.test(o.text || ''))) {
+                                return {label: (s.getAttribute('aria-label')||'').trim(),
+                                        selected: (opts[s.selectedIndex]||{}).text || '',
+                                        opts: opts.map(o => (o.text||'').trim())};
+                            }
+                        }
+                        return null;
+                    }""")
+                    if not got:
+                        obs = ("페이지에서 'Select Vehicle' 목록을 찾지 못했다. 로그인이 풀렸거나 "
+                               "페이지 구조가 바뀌었을 수 있다. 이번 회차는 확인 못 함으로 보고해라.")
+                        history.append("vin_check -> 목록 못 찾음")
+                        push_tool_result(name, obs)
+                        continue
+                    rows = []
+                    for t in got.get("opts") or []:
+                        m = _re.search(r"VIN[:\s]*([A-HJ-NPR-Z0-9]{17})", t, _re.I)
+                        if not m:
+                            continue
+                        vin = m.group(1).upper()
+                        model = _re.sub(r"\s*-?\s*VIN[:\s]*[A-HJ-NPR-Z0-9]{17}.*$", "", t, flags=_re.I).strip()
+                        span = ""
+                        mm = _re.search(r"\(([^)]*)\)", t)
+                        if mm:
+                            span = mm.group(1).strip()
+                        rows.append((model or "?", vin, span))
+                    if not rows:
+                        obs = "목록은 찾았는데 VIN 형식 항목이 없었다. 화면 항목: " + " / ".join(got.get("opts") or [])[:400]
+                        history.append("vin_check -> VIN 0건")
+                        push_tool_result(name, obs)
+                        continue
+                    vins_now = [r[1] for r in rows]
+                    # 지난 회차 파일
+                    from pathlib import Path as _P
+                    state_dir = _P.home() / "agent" / "state"
+                    vf = state_dir / "cybertruck_vin.txt"
+                    prev = []
+                    try:
+                        if vf.exists():
+                            prev = [x.strip().upper() for x in vf.read_text().splitlines() if x.strip()]
+                    except Exception:
+                        prev = []
+                    added = [v for v in vins_now if v not in prev]
+                    gone = [v for v in prev if v not in vins_now]
+                    cy = [v for v in vins_now if v not in prev]
+                    try:
+                        vf.parent.mkdir(parents=True, exist_ok=True)
+                        vf.write_text("\n".join(vins_now) + "\n")
+                        saved = str(vf)
+                    except Exception as e:
+                        saved = "저장 실패: %s" % e
+                    lines = []
+                    _uniq = len(set(vins_now))
+                    lines.append("페이지에서 읽은 차량 목록 (항목 %d개 / VIN %d개%s):"
+                                 % (len(rows), _uniq,
+                                    ", 같은 VIN 이 기간만 다르게 두 번" if len(rows) > _uniq else ""))
+                    for model, vin, span in rows:
+                        lines.append("- %s | VIN: %s%s" % (model, vin, (" | " + span) if span else ""))
+                    if prev:
+                        lines.append("")
+                        lines.append("지난 회차(%d대)와 비교:" % len(prev))
+                        lines.append("- 새로 생김: " + (", ".join(added) if added else "없음"))
+                        lines.append("- 사라짐: " + (", ".join(gone) if gone else "없음"))
+                    else:
+                        lines.append("")
+                        lines.append("지난 회차 기록이 없어 이번이 첫 기록이다. 기준을 저장했다.")
+                    lines.append("")
+                    lines.append("사이버트럭(Cybertruck) VIN: " +
+                                 ("있음 → " + ", ".join(cy) if cy else "없음"))
+                    lines.append("기준 파일 저장: " + saved)
+                    obs = "\n".join(lines)
+                    history.append("vin_check -> %d대, 새로 %d" % (len(rows), len(added)))
+                    push_tool_result(name, obs)
+                    continue
+                except Exception as e:
+                    obs = "VIN 확인 실패: %s: %s" % (type(e).__name__, str(e)[:200])
+                    history.append("vin_check -> 실패")
+                    push_tool_result(name, obs)
+                    continue
 
             if name == "calendar":
                 try:
