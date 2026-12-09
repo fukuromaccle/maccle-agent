@@ -582,6 +582,24 @@ TOOLS = [{
                              "description": "true 면 알림장 글·사진 목록만 JSON 으로 받고 베베메모에는 아무것도 올리지 않는다. "
                                             "베이비타임 입력 항목을 뽑을 때 알림장 원문을 읽는 용도."}},
              "required": []}},
+        {"name": "mctl",
+         "description": "맥클 자체를 조회하는 짧은 CLI. 크롬을 열지 않고 서버 상태·토큰·예약 목록을 본다. "
+                        "sys status(활성 슬롯·스왑·디스크·데몬) · sys tokens [일수] · sched list · "
+                        "web fetch <url>(공개 페이지 글자만) · check <대상> [--precheck]. "
+                        "**단순 공개 웹페이지 읽기·기사·공지 확인은 goto 보다 mctl('web fetch <url>')을 먼저 시도하고, "
+                        "need_browser 가 나오거나 로그인·클릭이 필요할 때만 크롬을 열어라.** "
+                        "셸 명령은 못 넣는다(화이트리스트).",
+         "parameters": {"type": "OBJECT", "properties": {
+             "cmd": {"type": "STRING",
+                     "description": "예: 'sys status', 'sys tokens 2', 'sched list', 'web fetch https://example.com'"}},
+             "required": ["cmd"]}},
+        {"name": "see_screen",
+         "description": "지금 크롬 화면을 **사진으로** 본다. 기본은 글자+요소 목록만 오고 사진은 안 온다(토큰 절약). "
+                        "위치·색·레이아웃·아이콘처럼 글자로는 알 수 없는 것을 봐야 할 때만 부른다. "
+                        "캡차·QR·모달이 보이는지, 버튼이 어디 있는지 확인할 때 쓴다.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "reason": {"type": "STRING", "description": "왜 사진이 필요한지 한 줄"}},
+             "required": []}},
         {"name": "observe_screen",
          "description": "현재 크롬 탭의 화면과 요소 목록을 지금 확인한다. 브라우저를 직접 다뤄야 할 때만 부른다.",
          "parameters": {"type": "OBJECT", "properties": {}}},
@@ -814,6 +832,7 @@ LOCAL_SYSTEM = """너는 맥클에서 일하는 개인 비서 '맥클'다. 사�
 - 누를 때는 목록의 번호를 쓴다(CSS 선택자 금지). 목록·표·글자는 read 로 읽는다.
 - 선택 상자는 클릭으로 열지 말고 select_option(번호, 항목 글자)로 고른다.
 - **테슬라 VIN 등록 확인 작업은 `vin_check` 도구 하나로 끝난다.** 페이지를 직접 읽고 지난 회차와 비교해 새 VIN·사라진 VIN·사이버트럭 유무까지 돌려준다. mac_app 으로 cybertruck_vin.txt 를 읽거나 쓰지 마라.
+- 이미지 생성·편집이나 대용량 PDF·오디오·영상 분석은 `mctl('media image ...')` / `mctl('media analyze ...')` 를 먼저 쓴다. 대화 히스토리에 파일을 통째로 올리면 그 뒤 스텝의 입력 토큰이 같이 늘어난다. mctl 은 한 번 돌리고 짧은 텍스트만 돌려준다.
 - 이미 한 행동을 반복하지 않는다. 같은 화면이 반복되면 다른 길을 찾는다.
 - 번호 클릭이 반응 없으면 click_xy 로 좌표를 누른다. 같은 번호를 두 번 누르지 않는다.
 - 로그인 화면이면 login_with_saved(서비스) 를 먼저 시도한다. 없으면 need_login(서비스).
@@ -881,12 +900,19 @@ def prune_contents(contents, keep_recent=2, step=None, every=4):
     if step is not None and every > 0 and (step % every) != 0:
         return contents
     # 화면 관찰이 담긴 user 턴의 위치를 뒤에서부터 센다.
+    # ★ 온디맨드 비전(2026-12-09) 이후로는 화면 관찰 턴에 사진이 없다.
+    #   inline_data 만으로 관찰 턴을 고르면 긴 화면 글자가 하나도 안 잘려
+    #   입력 토큰이 스텝마다 그대로 쌓인다. 글자 표식도 함께 본다.
+    OBS_MARK = "화면 글자(요약):"
     obs_idx = []
     for i, c in enumerate(contents):
         parts = c.get("parts") or []
         if c.get("role") != "user":
             continue
         if any("inline_data" in p for p in parts):
+            obs_idx.append(i)
+            continue
+        if any(isinstance(p.get("text"), str) and OBS_MARK in p["text"] for p in parts):
             obs_idx.append(i)
     keep = set(obs_idx[-keep_recent:]) if keep_recent > 0 else set()
     for i in obs_idx:
@@ -1754,6 +1780,11 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
         start_step = 1
         _obs_warned = [False]
         _textonly_n = [0]
+        # see_screen 이 찍은 사진을 다음 모델 호출에 한 번만 붙이기 위한 보류 큐.
+        # (2026-12-09 온디맨드 비전 도입: 스크린샷은 기본 OFF)
+        _pending_shot = [None]
+        _pending_els = [[]]
+        _last_tool_failed = [False]
 
         # 지연 관찰: 화면을 직접 다뤄야 하는 일이 아니면 스크린샷을 보내지 않는다.
         # 단순 질의("1+5는?")에도 매 스텝 1280x900 PNG 가 실려 토큰이 폭증했다.
@@ -1833,6 +1864,9 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             if browser_active:
                 _screen = (f"화면 글자(요약):\n{text[:900]}\n\n"
                            f"누를 수 있는 요소:\n{element_lines(els)}\n\n")
+                # 사진은 기본으로 안 보낸다. 필요하면 see_screen 을 부르라고 알린다.
+                _screen += ("(화면 사진은 첨부하지 않았다. 위치·색·아이콘처럼 글자로 알 수 없는 것을 "
+                            "봐야 하면 see_screen 도구를 불러라.)\n\n")
             else:
                 # 화면을 아직 보지 않았다. 브라우저가 필요하면 observe_screen 을 부른다.
                 _screen = ("(화면은 아직 보지 않았다. 브라우저를 직접 다뤄야 하면 "
@@ -1874,9 +1908,42 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
             try:
                 if use_gemini:
                     parts = [{"text": prompt}]
-                    if browser_active and shot:
+                    # ── 온디맨드 비전 (2026-12-09) ─────────────────────────
+                    # 예전엔 브라우저 작업이면 매 스텝 스크린샷을 실었다. 스텝당
+                    # 입력 토큰의 큰 몫이 사진이었고, 대부분은 DOM 목록만으로 충분했다.
+                    # 이제 기본은 글자+요소 목록만 보내고, 사진은 아래 세 경우에만 붙인다.
+                    #   ① 에이전트가 see_screen 을 불렀다(_pending_shot)
+                    #   ② 안전 폴백: 글자가 거의 없거나(캔버스) 요소가 3개 미만
+                    #   ③ 안전 폴백: 직전 클릭/입력이 실패 / 캡차·QR·인증 키워드
+                    _need_shot = False
+                    # 실측용 스위치(2026-12-09). MACCLE_FORCE_SHOT=1 이면 예전처럼 매 스텝 첨부.
+                    # 전/후 토큰 비교를 같은 페이지로 하기 위한 것이다. 기본은 꺼짐.
+                    _force_shot = os.environ.get("MACCLE_FORCE_SHOT") == "1"
+                    if _force_shot and browser_active and shot:
+                        _need_shot = True
+                    elif _pending_shot[0] is not None:
+                        _need_shot = True
+                    elif browser_active and shot:
+                        _tlen = len((text or "").strip())
+                        _n_el = len(els or [])
+                        if _tlen < 120 or _n_el < 3:
+                            _need_shot = True
+                        elif _last_tool_failed[0]:
+                            _need_shot = True
+                        else:
+                            _kw = ("보안문자", "자동입력 방지", "캡차", "captcha",
+                                   "QR", "2차 인증", "인증번호", "간편인증")
+                            _blob = ((text or "")[:1500] + " " +
+                                     " ".join((e.get("text") or "") for e in (els or [])[:40]))
+                            if any(k in _blob for k in _kw):
+                                _need_shot = True
+                    if _need_shot:
+                        _use_shot = _pending_shot[0] if _pending_shot[0] is not None else shot
+                        _use_els = _pending_els[0] if _pending_shot[0] is not None else els
                         parts.append({"inline_data": {"mime_type": "image/jpeg",
-                                                      "data": b64(annotate(shot, els))}})
+                                                      "data": b64(annotate(_use_shot, _use_els))}})
+                    _pending_shot[0] = None
+                    _pending_els[0] = []
                     if attach_parts and not attach_sent[0]:
                         parts.append({"text": "[사용자가 보낸 첨부 사진] 목표와 함께 온 사진이다. "
                                               "사진 속 글자·내용을 읽고 목표에 반영해라."})
@@ -2146,6 +2213,32 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                 history.append(name + ": " + str(args.get("place") or "")[:30])
                 push_tool_result(name, obs)
                 continue
+
+            if name == "mctl":
+                try:
+                    import mctl as _mctl
+                    _cmd = (args.get("cmd") or "").strip()
+                    if not _cmd:
+                        obs = ("무엇을 할지 적어라. 예: sys status / sys tokens 2 / sched list / "
+                               "web fetch https://example.com / media image \"프롬프트\"")
+                    else:
+                        # shlex 로 나눠 argv 로 넘긴다. 셸을 거치지 않는다.
+                        import shlex as _shlex
+                        try:
+                            _argv = _shlex.split(_cmd)
+                        except ValueError as _e:
+                            _argv = []
+                            obs = "명령을 나누지 못했다(따옴표 확인): %s" % _e
+                        if _argv:
+                            obs = _mctl.run(_argv)
+                    history.append("mctl " + _cmd[:40])
+                    push_tool_result(name, obs)
+                    continue
+                except Exception as e:
+                    obs = "mctl 실패: %s: %s" % (type(e).__name__, str(e)[:200])
+                    history.append("mctl -> 실패")
+                    push_tool_result(name, obs)
+                    continue
 
             if name == "vin_check":
                 try:
@@ -2812,6 +2905,21 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                                page.url, pending=name)
                 raise Paused("cred", {"service": svc, "reason": args.get("reason", ""),
                                       "url": page.url})
+            elif name == "see_screen":
+                browser_active = True
+                els, shot, text = observe(page)
+                if shot:
+                    _reason = (args.get("reason") or "").strip()
+                    history.append("see_screen -> 사진 첨부" + (" (%s)" % _reason[:30] if _reason else ""))
+                    obs = ("화면 사진을 이번 턴에 첨부했다. 글자 요약:\n" + (text or "")[:600] +
+                           "\n\n누를 수 있는 요소:\n" + element_lines(els)[:1500])
+                    # 다음 모델 호출에 이 사진을 붙이기 위해 보류 큐에 넣는다
+                    _pending_shot[0] = shot
+                    _pending_els[0] = els
+                else:
+                    obs = "화면 사진을 찍지 못했다(탭이 닫혔거나 크롬이 죽었다)."
+                push_tool_result(name, obs)
+                continue
             elif name == "observe_screen":
                 browser_active = True
                 els, shot, text = observe(page)
@@ -2834,8 +2942,10 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                              "select_option": "목록 선택"}.get(name, name)
                     history.append(f"{label} {argdesc} -> {obs[:60]}")
                     _lite_fails[0] = 0
+                    _last_tool_failed[0] = False
                 except Exception as e:
                     obs = f"오류: {type(e).__name__}: {e}"
+                    _last_tool_failed[0] = True
                     history.append(f"{name} {json.dumps(args, ensure_ascii=False)[:40]} -> 실패")
                     if _is_lite:
                         _lite_fails[0] += 1

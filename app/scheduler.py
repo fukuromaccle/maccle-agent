@@ -153,6 +153,36 @@ def precheck_bebememo(timeout=60):
     return "error", out.strip()[-200:]
 
 
+def precheck_mctl(target, timeout=90):
+    """mctl check <target> --precheck 를 돌려 (판정, 출력) 을 돌려준다.
+
+    precheck_bebememo 와 같은 계약이다.
+      "skip"  → 변동 없음. LLM 을 깨우지 않는다(0토큰).
+      "run"   → 변동 있음. detail 에 바뀐 부분이 담긴다. 그 텍스트를 붙여 1스텝 요약.
+      "error" → 확인 실패. 예전처럼 정상 실행으로 넘긴다(알림을 놓치지 않게).
+    """
+    import subprocess
+    import sys as _sys
+    from pathlib import Path as _P
+    mctl = _P(__file__).resolve().parent / "mctl.py"
+    if not mctl.exists():
+        return "error", "mctl.py 없음"
+    try:
+        p = subprocess.run([_sys.executable, str(mctl), "check", target, "--precheck"],
+                           capture_output=True, text=True, timeout=timeout)
+    except Exception as e:
+        return "error", f"{type(e).__name__}: {e}"
+    out = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
+    if out.startswith("SKIP"):
+        return "skip", out[:200]
+    if out.startswith("CHANGED"):
+        return "run", out
+    if out.startswith("BROWSER_ONLY") or out.startswith("BROWSER_NEEDED"):
+        # 0토큰 확인을 못 하는 대상 — 정상 실행으로 넘긴다.
+        return "run", out[:300]
+    return "error", out[-300:]
+
+
 def enqueue(job, now):
     jid = f"{job['id']}-{now.strftime('%m%d%H%M')}"
     payload = {
@@ -166,6 +196,11 @@ def enqueue(job, now):
         # 비워 두면 예전처럼 텔레그램(+맥 알림)이다.
         "notify_via": job.get("notify_via", ""),
     }
+    # 사전 점검이 '변동 있음'으로 돌려준 텍스트를 목표 앞에 붙인다.
+    # 크롬을 열지 않고 1스텝으로 요약·알림하기 위한 것이다.
+    if job.get("_precheck_detail"):
+        payload["goal"] = ("[사전 점검 결과 — 이미 수집한 최신 내용이다. 크롬을 열지 말고 이 내용으로 판단해 알려라]\n"
+                           + job["_precheck_detail"][:3000] + "\n\n[원래 하던 일]\n" + job["goal"])
     (QUEUE / f"{jid}.json").write_text(json.dumps(payload, ensure_ascii=False))
     log(f"예약 실행: {job['id']} -> {jid}")
 
@@ -183,15 +218,21 @@ def main():
             try:
                 if due(job, now):
                     pc = job.get("precheck")
-                    if pc == "bebememo":
-                        verdict, detail = precheck_bebememo()
+                    if pc:
+                        if pc == "bebememo":
+                            verdict, detail = precheck_bebememo()
+                        else:
+                            verdict, detail = precheck_mctl(pc)
                         if verdict == "skip":
                             job["last_run"] = now.isoformat(timespec="seconds")
                             f.write_text(json.dumps(job, ensure_ascii=False, indent=2))
-                            log(f"0토큰 스킵 {job.get('id')}: {detail}")
+                            log(f"0토큰 스킵 {job.get('id')}: {detail[:120]}")
                             continue
-                        log(f"사전 점검 {job.get('id')}: {verdict} ({detail})")
+                        log(f"사전 점검 {job.get('id')}: {verdict} ({detail[:120]})")
+                        if pc != "bebememo" and verdict == "run" and detail.startswith("CHANGED"):
+                            job["_precheck_detail"] = detail
                     enqueue(job, now)
+                    job.pop("_precheck_detail", None)
                     job["last_run"] = now.isoformat(timespec="seconds")
                     # 한 번만 하기로 한 예약은 끝나면 스스로 꺼 둔다.
                     # 안 그러면 '켜짐'인 채로 목록에 계속 남아 지난 예약이 쌓인다.
