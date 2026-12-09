@@ -318,6 +318,14 @@ TOOLS = [{
          "parameters": {"type": "OBJECT", "properties": {
              "part": {"type": "STRING", "description": "top(기본) 또는 bottom"}},
              "required": []}},
+        {"name": "select_option",
+         "description": "선택 상자(<select>)의 항목을 고른다. 화면에 '[선택상자 · 지금 선택: ...] 항목: a / b / c' 로 "
+                        "보이면 그 목록에서 고르는 것이다. 클릭으로 펼치려 하지 말고 이 도구를 쓴다. "
+                        "option 에는 목록에 보이는 글자를 그대로(일부만 써도 됨) 넣는다.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "index": {"type": "INTEGER", "description": "선택 상자의 화면 번호"},
+             "option": {"type": "STRING", "description": "고를 항목 글자(목록에 보이는 그대로, 일부만 써도 됨)"}},
+             "required": ["index", "option"]}},
         {"name": "scroll", "description": "화면을 스크롤한다(아래쪽 요소를 볼 때).",
          "parameters": {"type": "OBJECT", "properties": {
              "direction": {"type": "STRING", "description": "down 또는 up"}},
@@ -608,6 +616,7 @@ SYSTEM = """너는 사용자의 맥클에서 일하는 개인 비서다. 이름�
 - 누를 때는 반드시 목록의 번호를 쓴다. CSS 선택자를 만들지 않는다.
 - 화면에 보이는 것을 근거로 판단한다. 스크린샷과 목록이 다르면 스크린샷을 믿는다.
 - 목록·표·글자를 확인할 때는 클릭하지 말고 read 를 쓴다. 클릭은 실제로 눌러야 넘어갈 때만.
+- **선택 상자(드롭다운)** 는 클릭으로 펼치려 하지 마라. 화면에 `[선택상자 · 지금 선택: …] 항목: a / b / c` 로 목록이 다 보인다. 고를 때는 select_option 에 그 번호와 항목 글자를 넣는다. 클릭으로 열려다 실패하고 사람을 부르는 건 금지.
 - 이미 한 행동을 다시 하지 않는다. '[이미 한 행동]'을 보고 다른 길을 찾는다.
 - 같은 화면이 반복되면 접근이 틀린 것이다. 뒤로 가거나 다른 메뉴를 연다.
 - 번호 클릭이 아무 반응이 없으면 그 요소가 Shadow DOM·캔버스 안에 있을 수 있다. 스크린샷에서 그 위치를 보고 click_xy 로 좌표를 직접 눌러라. 같은 번호만 두 번 이상 다시 누르지 마라.
@@ -793,6 +802,7 @@ LOCAL_SYSTEM = """너는 맥클에서 일하는 개인 비서 '맥클'다. 사�
 
 규칙:
 - 누를 때는 목록의 번호를 쓴다(CSS 선택자 금지). 목록·표·글자는 read 로 읽는다.
+- 선택 상자는 클릭으로 열지 말고 select_option(번호, 항목 글자)로 고른다.
 - 이미 한 행동을 반복하지 않는다. 같은 화면이 반복되면 다른 길을 찾는다.
 - 번호 클릭이 반응 없으면 click_xy 로 좌표를 누른다. 같은 번호를 두 번 누르지 않는다.
 - 로그인 화면이면 login_with_saved(서비스) 를 먼저 시도한다. 없으면 need_login(서비스).
@@ -1128,6 +1138,62 @@ def act(page, els, name, args):
         page.wait_for_timeout(1600)
         return f"{(e.get('text') or '')[:40]} 눌렀다"
 
+    if name == "select_option":
+        e = el_at(args["index"])
+        def _sel_ordinal():
+            """화면 번호(전체 요소 순번)를 페이지 안 <select> 순번으로 바꾼다."""
+            n = 0
+            for j, x in enumerate(els, 1):
+                if x.get("tag") != "select":
+                    continue
+                if j == int(args["index"]):
+                    return n
+                n += 1
+            return 0
+        if e.get("tag") != "select":
+            raise ValueError(f"{args['index']}번은 선택 상자가 아니라 <{e.get('tag')}> 다. "
+                             f"목록에 '항목:' 이 붙은 요소를 골라라")
+        want = (args.get("option") or "").strip()
+        if not want:
+            raise ValueError("option 에 고를 항목 글자를 넣어라")
+        opts = e.get("opts") or []
+        # 1) 정확히 같은 것 → 2) 공백 무시하고 같은 것 → 3) 포함하는 것
+        norm = lambda x: re.sub(r"\s+", "", x or "").lower()
+        pick = None
+        for o in opts:
+            if (o or "").strip() == want:
+                pick = o; break
+        if pick is None:
+            for o in opts:
+                if norm(o) == norm(want):
+                    pick = o; break
+        if pick is None:
+            for o in opts:
+                if norm(want) and norm(want) in norm(o):
+                    pick = o; break
+        if pick is None:
+            raise ValueError("목록에 '%s' 가 없다. 있는 항목: %s"
+                             % (want, " / ".join(opts[:20])))
+        # 실제 DOM 요소를 찾아 고른다(번호는 화면 순서 기준).
+        picked = page.evaluate("""(a) => {
+            const sels = Array.from(document.querySelectorAll('select'));
+            const el = sels[a.i];
+            if (!el) return null;
+            const want = a.want;
+            const opts = Array.from(el.options);
+            let o = opts.find(x => (x.text||'').trim() === want)
+                 || opts.find(x => (x.text||'').replace(/\\s+/g,'').toLowerCase() === want.replace(/\\s+/g,'').toLowerCase());
+            if (!o) return null;
+            el.value = o.value;
+            el.dispatchEvent(new Event('input', {bubbles:true}));
+            el.dispatchEvent(new Event('change', {bubbles:true}));
+            return o.text;
+        }""", {"i": _sel_ordinal(), "want": pick})
+        page.wait_for_timeout(900)
+        if not picked:
+            raise ValueError("선택 상자를 페이지에서 찾지 못했다")
+        return f"선택 상자에서 '{picked}' 를 골랐다"
+
     if name == "type":
         e = el_at(args["index"])
         stealth.human_click(page, e["x"] + e["w"] / 2, e["y"] + e["h"] / 2)
@@ -1168,6 +1234,18 @@ def act(page, els, name, args):
             txt = txt[-4000:]
         else:
             txt = txt[:4000]
+        # ★ 선택 상자 목록은 본문 글자에 안 나온다. 2026-12-09 사고:
+        #   테슬라 'Select Vehicle' 목록을 read 로 확인하려다 못 보고
+        #   두 번 연속 사람을 불렀다. 목록은 펼치지 않아도 읽을 수 있으니 여기 붙인다.
+        sels = [e for e in (els or []) if e.get("tag") == "select" and e.get("opts")]
+        if sels:
+            block = []
+            for e in sels:
+                block.append("[선택상자] %s · 지금 선택: %s\n  항목: %s"
+                             % (e.get("text") or "(이름 없음)",
+                                e.get("selected") or "없음",
+                                " / ".join(e.get("opts") or [])))
+            txt += "\n\n--- 선택 상자 목록(select_option 으로 고른다) ---\n" + "\n".join(block)
         return "페이지 글자:\n" + txt
 
     if name == "scroll":
@@ -2623,12 +2701,13 @@ def run(goal, model="gemini-3.8-flash", max_steps=20, progress=None,
                     result = act(page, els, name, args)
                     # 브라우저를 실제로 건드렸으니 다음 스텝부터 화면을 첨부한다.
                     if name in ("goto", "click", "type", "click_xy", "scroll",
-                                "back", "login_with_saved"):
+                                "back", "login_with_saved", "select_option"):
                         browser_active = True
                     obs = result or f"알 수 없는 도구: {name}"
                     argdesc = json.dumps(args, ensure_ascii=False)[:60]
                     label = {"click": "누름", "type": "입력", "goto": "이동",
-                             "scroll": "스크롤", "back": "뒤로"}.get(name, name)
+                             "scroll": "스크롤", "back": "뒤로",
+                             "select_option": "목록 선택"}.get(name, name)
                     history.append(f"{label} {argdesc} -> {obs[:60]}")
                     _lite_fails[0] = 0
                 except Exception as e:
