@@ -75,6 +75,11 @@ def main():
             pg.wait_for_timeout(600)
             if t != "chat" and pg.locator("#pageview > *").count() == 0:
                 missing.append(f"{t} 탭이 비어 있음")
+            # 문자열을 닫는 세미콜론이 빠지면 renderUpdate() 반환값(undefined)이
+            # HTML 에 이어 붙어 화면 맨 아래에 글자로 찍힌다. 문법 검사로는 안 잡힌다.
+            # (2026-12-09 실제 사고)
+            if pg.evaluate("document.body.innerText.includes('undefined')"):
+                missing.append(f"{t} 탭에 'undefined' 글자가 보임(문자열 조기 종료 의심)")
 
         # 3-1) 레이아웃 점검.
         # 배포 게이트는 '지금 활성 슬롯(옛 코드)'을 검사하므로, 새 기능이
