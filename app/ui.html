@@ -5287,11 +5287,12 @@ function loadSettings(){
       '</div>'+
 
       // ── AI와 알림 ──
-      setSec('AI와 알림','두뇌·키·알림')+
+      setSec('AI 모델','무엇으로 생각하게 할지')+
       '<details class="card kcard" id="engine-card"><summary class="ksum">'+
-        '<span class="card-t">두뇌</span>'+
+        '<span class="card-t">AI 모델</span>'+
         '<span class="tag" id="engine-tag">확인 중…</span></summary>'+
-        '<div class="card-m">API(제미나이)로 돌릴지, 이 맥에 설치된 로컬 LLM으로 돌릴지 고릅니다.</div>'+
+        '<div class="card-m">맥클이 생각할 때 무엇을 쓸지 정합니다. <b>자동</b>이면 가벼운 일은 이 맥에서, '+
+          '웹·복잡한 일은 <b>Gemini API</b> 로 알아서 나눕니다. 직접 고정할 수도 있어요.</div>'+
         '<div class="btn-row">'+
           '<button class="btn ghost" style="margin-top:0;width:auto;flex:1" id="eng-auto" onclick="setEngine(\'auto\')">자동</button>'+
           '<button class="btn ghost" style="margin-top:0;width:auto;flex:1" id="eng-api" onclick="engTab(\'api\')">API</button>'+
@@ -5323,16 +5324,18 @@ function loadSettings(){
         '</div>'+
       '</details>'+
       '<details class="card kcard" id="tier-card"><summary class="ksum">'+
-        '<span class="card-t">계층별 모델</span><span class="tag">고르기</span></summary>'+
-        '<div class="card-m">일의 종류에 따라 자동으로 고르는 모델입니다. 직접 바꿀 수도 있어요. '+
-          '비우면 기본값을 따릅니다.</div>'+
+        '<span class="card-t">일 종류별 모델</span><span class="tag">고르기</span></summary>'+
+        '<div class="card-m">위에서 <b>자동</b>을 고르면, 일을 다섯 가지로 나눠 각각 알맞은 모델에 보냅니다. '+
+          '가벼운 대화는 싼 모델, 보고서·세무처럼 어려운 일은 좋은 모델. 여기서 직접 바꿀 수 있고, '+
+          '비워 두면 기본값을 따릅니다.</div>'+
         '<div id="tier-body"><div class="card-m dim">불러오는 중…</div></div>'+
       '</details>'+
       (d.keyOk
         ? '<details class="card kcard"><summary class="ksum">'+
             '<span class="card-t">Gemini API 키</span>'+
             '<span class="tag on">등록됨</span></summary>'+
-            '<div class="card-m">키를 바꾸려면 새 값을 넣어 주세요. 맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
+            '<div class="card-m">Gemini API 를 쓰려면 필요한 열쇠입니다. '+
+              '키를 바꾸려면 새 값을 넣어 주세요. 맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
             '<form method="post" action="/key" class="field">'+
               '<input type="password" name="key" placeholder="AIza...">'+
               '<button class="btn primary">키 바꾸기</button>'+
@@ -5340,16 +5343,21 @@ function loadSettings(){
         : '<details class="card kcard"><summary class="ksum">'+
             '<span class="card-t">Gemini API 키</span>'+
             '<span class="tag off">없음</span></summary>'+
-            '<div class="card-m">일을 시키려면 키가 필요합니다. 맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
+            '<div class="card-m">Gemini API 를 쓰려면 필요한 열쇠입니다. 없으면 이 맥의 로컬 모델로만 돌아갑니다. '+
+              '맥 안에만 저장되고 채팅에는 남지 않습니다.</div>'+
             '<form method="post" action="/key" class="field">'+
               '<input type="password" name="key" placeholder="AIza...">'+
               '<button class="btn primary">키 저장</button>'+
             '</form></details>')+
+      '</details>'+
+
+      // ── 알림 ──
+      setSec('알림 받기','폰으로 알림·지시')+
       '<details class="card kcard" id="tg-card"><summary class="ksum">'+
         '<span class="card-t">텔레그램</span>'+
         '<span class="tag '+((d.telegram&&d.telegram.ready)?'on':'off')+'">'+((d.telegram&&d.telegram.ready)?'연결됨':'없음')+'</span></summary>'+
-        '<div class="card-m">폰 텔레그램으로 맥클에게 일을 시키고 답을 받습니다. '+
-          'BotFather 에서 봇을 만들면 받는 <b>봇 토큰</b>이 나옵니다. '+
+        '<div class="card-m">폰 텔레그램으로 맥클에게 <b>일을 시키고 답을 받는</b> 창구입니다. '+
+          '알림도 여기로 갑니다. BotFather 에서 봇을 만들면 받는 <b>봇 토큰</b>이 나옵니다. '+
           '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
         '<form method="post" action="/telegram_key" class="field">'+
           '<input type="password" name="token" placeholder="봇 토큰 (123456:ABC-DEF...)">'+
@@ -5364,9 +5372,10 @@ function loadSettings(){
         '<button class="btn ghost" style="margin-top:8px;width:auto" onclick="telegramTest()">연결 확인</button>'+
       '</details>'+
       '<details class="card kcard" id="line-card"><summary class="ksum">'+
-        '<span class="card-t">라인 알림</span>'+
+        '<span class="card-t">라인</span>'+
         '<span class="tag '+((d.line&&d.line.ready)?'on':'off')+'">'+((d.line&&d.line.ready)?'연결됨':'없음')+'</span></summary>'+
-        '<div class="card-m">텔레그램으로 가는 알림을 라인으로도 받습니다. '+
+        '<div class="card-m"><b>알림만</b> 받는 창구입니다. 맥클에게 일을 시킬 수는 없고, '+
+          '텔레그램으로 가는 알림을 라인으로도 같이 받습니다. '+
           '공식 계정의 채널 액세스 토큰과 채널 시크릿을 넣고, 그 계정에 말을 걸면 받는 사람이 자동으로 등록됩니다. '+
           '값은 맥 안에만 저장되고 채팅에는 남지 않아요.</div>'+
         '<form method="post" action="/line_key" class="field">'+
