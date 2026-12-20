@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# push 직전에 개인정보 검사를 돌린다. 걸리면 push 를 막는다.
+# 켜는 법:  git config core.hooksPath .githooks
+# 실제 이름·계정까지 보려면:  export MACCLE_PRIVATE_WORDS='계정명 이름 호스트명'
+cd "$(git rev-parse --show-toplevel)" || exit 0
+exec bash scripts/privacy_check.sh --history

@@ -1,0 +1,23 @@
+# 공개 저장소에 올리지 않는 것
+app/__pycache__/
+*.pyc
+.DS_Store
+
+# 아침 보고 원문(개인 데이터)
+morning.md
+morning_report.py.bak-*
+
+# 비밀·런타임 데이터·개인 기록은 올리지 않는다
+.env
+.env.*
+*.log
+logs/
+state/
+secrets/
+memory/
+chat/
+queue/
+*.key
+*.pem
+QA.md
+WORKLOG*
